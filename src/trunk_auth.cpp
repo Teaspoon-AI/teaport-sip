@@ -6,7 +6,7 @@
 
 #include <pjsua-lib/pjsua.h>
 // For pjsua_var.calls[]: pjsua has no public way to reach a call's dialog. pjsua2 itself
-// reads the same table (endpoint.cpp, on_create_media_transport). Only clearCallCredentials
+// reads the same table (endpoint.cpp, on_create_media_transport). Only callDialog
 // uses it, under PJSUA_LOCK.
 #include <pjsua-lib/pjsua_internal.h>
 
@@ -19,6 +19,12 @@ namespace {
 
 TrunkAuth*   g_auth = nullptr;
 pjsip_module g_module = {};
+
+// Where a call's INVITE came from; hangs off the call's dialog (noteInvite).
+struct InviteSource {
+    pj_sockaddr addr;
+    bool        trunk;
+};
 
 std::string addrText(const pj_sockaddr& sa) {
     char buf[PJ_INET6_ADDRSTRLEN + 10];
@@ -36,6 +42,18 @@ bool isCredentialHeader(const pjsip_hdr* hdr) {
     static const pj_str_t kAuth = {const_cast<char*>("Authorization"), 13};
     static const pj_str_t kProxyAuth = {const_cast<char*>("Proxy-Authorization"), 19};
     return pj_stricmp(&hdr->name, &kAuth) == 0 || pj_stricmp(&hdr->name, &kProxyAuth) == 0;
+}
+
+// The dialog of the incoming call that pjsua is just handing to the account, or null.
+pjsip_dialog* callDialog(int callId) {
+    // pjsua_var.calls has pjsua_call_get_max_count() entries (allocated at pjsua_init).
+    if (!pjsua_var.calls || callId < 0 ||
+        callId >= static_cast<int>(pjsua_call_get_max_count()))
+        return nullptr;
+    const pjsua_call& call = pjsua_var.calls[callId];
+    // inv is set before the media are (pjsua_call.c) and before pjsua calls the
+    // account, or pjsua2 does from on_create_media_transport.
+    return call.inv ? call.inv->dlg : call.async_call.dlg;
 }
 
 }  // namespace
@@ -67,8 +85,9 @@ bool TrunkAuth::install(const Config& cfg) {
     }
     if (hasCreds_)
         fprintf(stderr, "[auth] the trunk credentials answer the registrar's challenges, and "
-                        "a challenge inside a call only when the request went to an address "
-                        "on the allowlist (realm %s%s%s)\n",
+                        "a challenge inside a call only when both the call's INVITE came "
+                        "from and the request went to an address on the allowlist "
+                        "(realm %s%s%s)\n",
                 realm_ == "*" ? "" : "\"", realm_ == "*" ? "any" : realm_.c_str(),
                 realm_ == "*" ? "" : "\"");
     return true;
@@ -79,15 +98,7 @@ bool TrunkAuth::install(const Config& cfg) {
 // ---------------------------------------------------------------------------
 
 bool TrunkAuth::clearCallCredentials(int callId) {
-    pjsip_dialog* dlg = nullptr;
-    // pjsua_var.calls has pjsua_call_get_max_count() entries (allocated at pjsua_init).
-    if (pjsua_var.calls && callId >= 0 &&
-        callId < static_cast<int>(pjsua_call_get_max_count())) {
-        const pjsua_call& call = pjsua_var.calls[callId];
-        // inv is set before the media are (pjsua_call.c) and before pjsua calls the
-        // account, or pjsua2 does from on_create_media_transport.
-        dlg = call.inv ? call.inv->dlg : call.async_call.dlg;
-    }
+    pjsip_dialog* dlg = callDialog(callId);
     if (!dlg) {
         fprintf(stderr, "[auth] ERROR: call slot %d has no dialog to clear the trunk "
                         "credentials from; the egress guard still keeps them from any "
@@ -125,6 +136,16 @@ bool TrunkAuth::clearCallCredentials(int callId) {
 // ---------------------------------------------------------------------------
 // Layer 2: each challenge, decided
 // ---------------------------------------------------------------------------
+
+void TrunkAuth::noteInvite(int callId, const pjsip_rx_data* rdata) {
+    // Not pjsip_rdata_get_dlg: pjsua2 hands the account a clone of the request, without it.
+    pjsip_dialog* dlg = rdata ? callDialog(callId) : nullptr;
+    if (!dlg || g_module.id < 0) return;  // its challenges are then refused
+    auto* from = PJ_POOL_ZALLOC_T(dlg->pool, InviteSource);
+    pj_memcpy(&from->addr, &rdata->pkt_info.src_addr, sizeof(from->addr));
+    from->trunk = allow_.isTrunk(from->addr);
+    pjsip_dlg_set_mod_data(dlg, g_module.id, from);
+}
 
 void TrunkAuth::onChallenge(pj::OnAuthChallengeParam& prm) {
     pjsip_rx_data* rdata = static_cast<pjsip_rx_data*>(prm.rdata.pjRxData);
@@ -172,13 +193,22 @@ void TrunkAuth::onChallenge(pj::OnAuthChallengeParam& prm) {
     std::string dstMatch;
     const bool dstKnown = pj_sockaddr_has_addr(&dst);
     const bool dstTrunk = dstKnown && allow_.isTrunk(dst, &dstMatch);
+    // The call it belongs to, by the request's own dialog.
+    pjsip_dialog* dlg = tsx ? pjsip_tsx_get_dlg(tsx) : nullptr;
+    const auto* invite = dlg ? static_cast<const InviteSource*>(
+                                   pjsip_dlg_get_mod_data(dlg, g_module.id)) : nullptr;
     const bool srcTrunk = rdata && allow_.isTrunk(rdata->pkt_info.src_addr);
 
-    const char* refused = nullptr;
+    std::string refused;
     if (!hasCreds_) refused = "no trunk account (register = false)";
     else if (!tsx || !method) refused = "no transaction to tell where the request went";
     else if (!dstKnown) refused = "the request's destination is unknown";
     else if (!dstTrunk) refused = "the request went to an address that is not the trunk's";
+    // The caller wrote the route that took the request to the trunk (trunk_auth.h).
+    else if (!invite) refused = "where the call's INVITE came from is unknown";
+    else if (!invite->trunk)
+        refused = "the call's INVITE came from " + addrText(invite->addr) +
+                  ", which is not a trunk address";
     // Not the challenge's source: it proves nothing (UDP; and a forger who received the
     // request can send its 401 from a trunk address), and an off-path forger cannot match
     // the transaction of a request that went to the trunk. The destination decides who
@@ -191,9 +221,9 @@ void TrunkAuth::onChallenge(pj::OnAuthChallengeParam& prm) {
                        (rdata ? addrText(rdata->pkt_info.src_addr) : std::string("(unknown)")) +
                        ", realm " + (realms.empty() ? std::string("(none)") : realms) +
                        ", for a request sent to " + (dstKnown ? addrText(dst) : "(unknown)");
-    if (refused) {
+    if (!refused.empty()) {
         prm.challenge.abandon();
-        line += ": not answered: " + std::string(refused);
+        line += ": not answered: " + refused;
     } else {
         const pj_status_t st = prm.challenge.respond();
         line += ": answered with the trunk credentials (" + dstMatch + ")";

@@ -8,6 +8,10 @@
   The agent still gets it unchanged.
 - `deploy-gateway.sh` counts only the gateway's own whole log lines when it checks that no call
   is up, and takes the line for busy when it cannot see the gateway's sockets.
+- An authentication challenge inside a call is answered only if the call's INVITE came from a
+  trunk address, besides the request going to one. If your provider delivers calls from
+  addresses outside its registrar's DNS and challenges a BYE, list them in `sip_source_allow`;
+  the `[auth]` line names the address.
 
 ## 0.7.0
 

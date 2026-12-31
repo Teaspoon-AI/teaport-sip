@@ -622,6 +622,8 @@ void TeaportAccount::onIncomingCall(pj::OnIncomingCallParam& iprm) {
     // credentials, and nothing in it may answer a challenge with them (see
     // trunk_auth.h). Nothing has been sent in the dialog but pjsua's 100 Trying.
     gw_.trunkAuth().clearCallCredentials(iprm.callId);
+    gw_.trunkAuth().noteInvite(iprm.callId,
+                                static_cast<const pjsip_rx_data*>(iprm.rdata.pjRxData));
     //
     // The two refusals below are made before pjsua sees the INVITE, by the INVITE screen
     // (invite_screen.h): by the time pjsua calls this, it has given the

@@ -156,8 +156,8 @@ password. So the gateway (`src/trunk_auth.h`):
    asked, e.g. after the account is gone at shutdown) has nothing to answer with;
 2. decides every challenge but a REGISTER's (which is pjsua's: the
    registration's credentials, to the registrar): it is answered, from the account, only
-   when the challenged request went to a trunk address (where the answer goes) and its
-   realm is the conf's `realm` (any, with `*`). A trunk address is one on the source
+   when the challenged request went to a trunk address (where the answer goes), the call's
+   INVITE came from one, and the realm is the conf's `realm` (any, with `*`). A trunk address is one on the source
    allowlist above, in every `sip_source_filter` mode. Where the challenge came from is
    logged, not checked: it proves nothing over UDP (someone who received our BYE can send
    its 401 from a trunk address, and that is refused because of where the BYE went), an
@@ -185,13 +185,14 @@ call's dialog, which has no credentials), without a line, and that call ends on 
 side only.
 
 Since `sip_source_allow` now also decides who may receive the trunk digest, list exact
-provider addresses or tight networks there, never a broad cloud range. And the
-destination is the next hop: a caller whose Record-Route names a trunk address gets our
-BYE routed through the trunk with a Request-URI of its choosing, and if the trunk
-challenges it the answer goes to the trunk (which has the password anyway).
+provider addresses or tight networks there, never a broad cloud range. What remains: the
+destination is the next hop. A call that came through the trunk, or whose INVITE was forged
+from its address, can name a Contact of the caller's choosing. If the trunk challenges our
+BYE to it, the answer goes to the trunk (which has the password anyway), and whether it
+travels onward is up to the trunk.
 
 If a trunk challenge is refused, the line names the address to add to `sip_source_allow`
-(the request's destination). See
+(the request's destination, or where the INVITE came from). See
 [DEPLOY.md](DEPLOY.md#checking-the-trunk-credentials).
 
 ## Registrar DNS and failover

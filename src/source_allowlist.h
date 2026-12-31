@@ -71,8 +71,8 @@
 // each (address, method) not on the allowlist once, so a rollout can learn the trunk's
 // real addresses from live calls before it enforces; off neither checks nor logs a
 // request. The list itself is kept in every mode, off included: the trunk credentials
-// guard (trunk_auth.h) answers a challenge inside a call only when the
-// challenged request went to an address on it (isTrunk). In off mode the module is
+// guard (trunk_auth.h) answers a challenge inside a call only when the call's INVITE came
+// from, and the challenged request went to, an address on it (isTrunk). In off mode the module is
 // registered for onTxRequest alone (where each REGISTER goes), and the list's own lines
 // (allowlist now, the A-only warning) still appear. Each
 // (address, method, verdict) gets one line, the first time, also for allowed addresses

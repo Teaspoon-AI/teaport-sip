@@ -116,8 +116,8 @@ name your provider; if one does, go back to `log` and add the address.
 
 ## Checking the trunk credentials
 
-The gateway answers an authentication challenge inside a call only if the challenged request
-went to a trunk address ([why](CONFIGURATION.md#trunk-credentials)). To see whether your
+The gateway answers an authentication challenge inside a call only if the call came from a
+trunk address and the challenged request went to one ([why](CONFIGURATION.md#trunk-credentials)). To see whether your
 provider ever sends one, let the bot hang up a call, and look:
 
 ```bash
@@ -127,7 +127,8 @@ journalctl -u teaport-sip | grep -F '[auth]'
 - Only the startup line: it does not. Nothing to do.
 - `answered with the trunk credentials`: it does, and it works.
 - `not answered: the request went to an address that is not the trunk's`, naming your
-  provider's address: add that address to `sip_source_allow`.
+  provider's address: add that address to `sip_source_allow`. The same for
+  `not answered: the call's INVITE came from ..., which is not a trunk address`.
 - The same with a stranger's address: someone tried to collect your password's digest, and
   got nothing. Move to `enforce`.
 - `not answered: the realm is not the conf's realm`: set `realm` to the provider's, or `*`.
