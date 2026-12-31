@@ -292,6 +292,7 @@ def hang_up(brain, cid):
 
 def tx_requests(text):
     """pjsua's trace of every request the gateway sent: (method, destination ip, text)."""
+    text = text.replace("\n| ", "\n")  # the mark on an entry's lines after its first
     out = []
     for m in re.finditer(r"TX \d+ bytes Request msg (\S+?)/cseq=\d+ \([^)]*\) to \w+ "
                          r"([\d.]+):\d+:\n(.*?)\n--end msg--", text, re.S):
