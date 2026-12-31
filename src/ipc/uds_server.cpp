@@ -97,12 +97,10 @@ bool UdsServer::start(const std::string& path) {
         return false;
     }
 
-    // Whoever connects hears the calls and speaks on them, so never "other", whatever
-    // the umask; group access stays the umask's to give. Before listen(), so nobody can
-    // connect ahead of it.
-    struct stat st;
-    if (::lstat(path_.c_str(), &st) != 0 ||
-        ::chmod(path_.c_str(), st.st_mode & (S_IRWXU | S_IRWXG)) != 0) {
+    // Whoever connects hears the calls and speaks on them, so the owner alone, whatever the
+    // umask: the brain runs as the gateway's user. Before listen(), so nobody can connect
+    // ahead of it.
+    if (::chmod(path_.c_str(), S_IRUSR | S_IWUSR) != 0) {
         logmsg("cannot restrict %s: %s", path_.c_str(), strerror(errno));
         ::unlink(path_.c_str());
         ::close(listenFd_);

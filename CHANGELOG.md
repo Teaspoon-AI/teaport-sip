@@ -14,6 +14,8 @@
   the `[auth]` line names the address.
 - Responses go to the address a request came from, whatever its Via `maddr` says, in every
   `sip_source_filter` mode and not only in `enforce`.
+- The brain socket is open to the gateway's own user only (mode 0600), whatever the umask. An
+  agent that reached it through the group must now run as that user.
 
 ## 0.7.0
 

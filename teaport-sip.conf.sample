@@ -76,7 +76,8 @@ register       = false
 #sip_source_allow = 192.0.2.10, 198.51.100.0/24
 
 # --- The brain's socket ---
-# Whoever connects hears the calls. For a service, use a private directory, such as
+# Whoever connects hears the calls, so only the gateway's own user may (mode 0600): run the
+# brain as that user. For a service, use a private directory, such as
 # /run/teaport (systemd RuntimeDirectory=teaport).
 uds_path = /tmp/teaport-sip.sock
 

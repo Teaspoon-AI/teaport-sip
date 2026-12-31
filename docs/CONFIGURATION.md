@@ -36,10 +36,10 @@ explicit `--defaults`, for testing.
 ## The brain socket
 
 `uds_path` is an `AF_UNIX` socket. Whoever connects to it hears the calls and speaks on them,
-so the gateway removes all access for other users, whatever its umask. Put it in a directory
-only the gateway and the brain can enter, such as a systemd `RuntimeDirectory`. At startup
-the gateway replaces a stale socket, but refuses to start if the path is a live one or
-anything that is not a socket.
+so it is open to the gateway's own user alone (mode 0600), whatever the umask: run the brain
+as that user. Put it in a directory that only this user can enter, such as a systemd
+`RuntimeDirectory`. At startup the gateway replaces a stale socket, but refuses to start if
+the path is a live one or anything that is not a socket.
 
 ## The log
 

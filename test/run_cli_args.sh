@@ -251,17 +251,20 @@ python3 -c "$serve" "$work/live.sock" 60 >"$work/live.up" & live=$!
 for _ in $(seq 50); do [ -s "$work/live.up" ] && break; sleep 0.1; done
 socket_case uds-in-use 'is in use by another process'           "$work/live.sock"
 kill "$live"; wait "$live" 2>/dev/null
-# live.sock is now a stale socket: the gateway replaces it, and no other user may connect.
+# live.sock is now a stale socket: the gateway replaces it, and no other user may connect,
+# the group's included, whatever the umask. The second round finds the first one's socket gone.
 printf 'sip_port = 5099\nbind_addr = 127.0.0.1\nregister = false\nuds_path = %s\n' "$work/live.sock" >"$work/stale.conf"
-(umask 000; exec "$bin" "$work/stale.conf") >"$work/stale.out" 2>&1 & gw=$!
+for mask in 000 002; do
+(umask "$mask"; exec "$bin" "$work/stale.conf") >"$work/stale.out" 2>&1 & gw=$!
 for _ in $(seq 100); do grep -q 'listening on' "$work/stale.out" && break; sleep 0.1; done
 why=""
 grep -q 'listening on' "$work/stale.out" || why="the gateway did not start"
 mode="$(stat -c %a "$work/live.sock" 2>/dev/null)"
-[ -n "$why" ] || [ "$mode" = 770 ] || why="socket mode $mode, expected 770 under umask 000"
+[ -n "$why" ] || [ "$mode" = 600 ] || why="socket mode $mode, expected 600 under umask $mask"
 kill "$gw" 2>/dev/null; wait "$gw"; rc=$?
 [ -n "$why" ] || [ "$rc" = 0 ] || why="exit $rc on SIGTERM"
-report uds-stale-replaced "$why"
+last="$work/stale.out"; report "uds-owner-only-umask-$mask" "$why"
+done
 
 echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]
