@@ -463,6 +463,12 @@ void TeaportCall::onCallState(pj::OnCallStateParam& prm) {
 
     if (ci.state == PJSIP_INV_STATE_DISCONNECTED) {
         disconnected_ = true;
+        {
+            std::lock_guard<std::mutex> lk(dtmfMtx_);
+            if (dtmfDropped_)
+                fprintf(stderr, "[call] %s sent DTMF digits too fast: %lu dropped\n",
+                        logWord(callId_).c_str(), dtmfDropped_);
+        }
         gw_.testHookDisconnect();  // a no-op unless the test hook is set
         if (tap_) { tap_->stopAec(); tap_->stopCapture(); }
         gw_.clearActiveCall(this);
@@ -540,7 +546,25 @@ void TeaportCall::onCallMediaState(pj::OnCallMediaStateParam& prm) {
     }
 }
 
+bool TeaportCall::admitDtmf() {
+    std::lock_guard<std::mutex> lk(dtmfMtx_);
+    const Clock::time_point now = Clock::now();
+    const double passed = std::chrono::duration<double>(now - dtmfAt_).count();
+    dtmfTokens_ = std::min(kDtmfBurst, dtmfTokens_ + passed * kDtmfPerSecond);
+    dtmfAt_ = now;
+    if (dtmfTokens_ < 1) {
+        if (!dtmfDropped_++)
+            fprintf(stderr, "[call] %s sends DTMF digits too fast: those beyond %.0f a second are "
+                            "dropped, and counted when the call ends\n",
+                    logWord(callId_).c_str(), kDtmfPerSecond);
+        return false;
+    }
+    dtmfTokens_ -= 1;
+    return true;
+}
+
 void TeaportCall::onDtmfDigit(pj::OnDtmfDigitParam& prm) {
+    if (disconnected_ || !admitDtmf()) return;
     fprintf(stderr, "[call] %s DTMF '%s'\n", logWord(callId_).c_str(),
             logWord(prm.digit, 8).c_str());
     gw_.sendDtmf(callId_, prm.digit);

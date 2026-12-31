@@ -22,11 +22,11 @@ Python 3.8; those marked † also `python3-numpy` and the `pjsua` that
 | `run_asterisk_call.sh` † | The same through a registered extension on Asterisk; needs Docker |
 | `run_reconnect.sh` † | The brain is killed mid-call; the next one is told of the call, and hears no stale audio |
 | `registrar_failover.py` | Where every REGISTER goes, and how many, against stub DNS and registrars. 3.5 min |
-| `agent_protocol.py` | What PROTOCOL.md promises an agent: refused controls, message sizes, playout, marks and clear, streams, a brain that stalls; and that a caller's text cannot forge a log line |
+| `agent_protocol.py` | What PROTOCOL.md promises an agent: refused controls, message sizes, playout, marks and clear, streams, a brain that stalls; and that a caller's text cannot forge a log line, nor its DTMF flood the agent |
 | `fuzz.py` | Random SDP, SIP headers, RTP and RTCP cannot crash the gateway or keep it from taking a call; `-s SEED -t SECONDS` for longer runs |
 | `media_changes.py` | Offers full of media lines and re-INVITE churn cannot abort the gateway; hold, unhold and a moved RTP port keep the audio |
 | `rtp_source.py` | Call audio comes only from the address in the call's SDP, and ours goes only there, through re-INVITEs too; `rtp_source = any` |
-| `invite_flood.py` | Bursts of INVITEs are refused, and a refused one stays refused |
+| `invite_flood.py` | Bursts of INVITEs are refused, and a refused one stays refused; neither bad offers nor one address can use up the budget for new calls |
 | `transfer_refused.py` | REFER, Replaces, SUBSCRIBE, NOTIFY and MESSAGE get one 403 and cost no memory |
 | `source_allowlist.py` | `enforce` sends a stranger nothing and keeps no trace of the request. 2.5 min |
 | `bye_auth.py` | The trunk password's digest goes only to the trunk |

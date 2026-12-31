@@ -451,6 +451,7 @@ void RegistrarFailover::onResolved(pj_status_t status, void* token,
                                    const pjsip_server_addresses* addr) {
     auto* job = static_cast<ResolveJob*>(token);
     RegistrarFailover* self = s_self;
+    // A caller's words, when it is the host of its Contact or Record-Route.
     const pj_str_t& host = job->target.addr.host;
 
     if ((status != PJ_SUCCESS || !addr || addr->count == 0) && !job->viaSystem &&
@@ -460,7 +461,7 @@ void RegistrarFailover::onResolved(pj_status_t status, void* token,
         // name only /etc/hosts knows and a nameserver entry that is simply wrong.
         char err[PJ_ERR_MSG_SIZE];
         pj_strerror(status, err, sizeof(err));
-        std::string line = "[dns] " + pjToStd(host) + ": DNS lookup failed (" + err +
+        std::string line = "[dns] " + logWord(host, 255) + ": DNS lookup failed (" + err +
                            "); trying getaddrinfo()";
         {
             // Once per host and reason, not on every REGISTER refresh.
@@ -478,8 +479,8 @@ void RegistrarFailover::onResolved(pj_status_t status, void* token,
     if (status != PJ_SUCCESS || !addr) {
         char err[PJ_ERR_MSG_SIZE];
         pj_strerror(status, err, sizeof(err));
-        fprintf(stderr, "[dns] %.*s: could not be resolved (%s)\n",
-                static_cast<int>(host.slen), host.ptr, err);
+        fprintf(stderr, "[dns] %s: could not be resolved (%s)\n",
+                logWord(host, 255).c_str(), err);
         (*job->cb)(status, job->token, addr);
         return;
     }

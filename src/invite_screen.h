@@ -30,7 +30,10 @@
 //   503  once the gateway is stopping (it used to be TeaportAccount's);
 //   486  while a call is ringing or up (one call at a time);
 //   488  when its offer has too many media lines (see the budget below);
-//   503  when kMaxSetups media lines were already set up in the last kWindowMs.
+//   400  when its offer does not parse or has no media, and 415 when its body is not SDP,
+//        as pjsua would, but at no cost to the budget;
+//   503  when kMaxSetups media lines were already set up in the last kWindowMs, or
+//        kMaxSetupsPerSource of them for the same IP address.
 // None of them reaches pjsua: no call slot, no media socket, no call.incoming for the
 // brain (which never heard of refused callers), and pjsua's slot round-robin does not
 // move (refusals used to move it, which put a new call in an old one's slot).
@@ -57,7 +60,12 @@
 //   * an offer with more than kMaxMediaLines such lines is refused 488;
 //   * the lines of every new INVITE, re-INVITE and offer are counted, and at most
 //     kMaxSetups are let through per kWindowMs (503 beyond; 491 inside a call, which asks
-//     the far end to try again in a moment).
+//     the far end to try again in a moment);
+//   * new INVITEs from one IP address get at most kMaxSetupsPerSource of them, so that one
+//     host whose INVITEs come to nothing (pjsua refuses them, or they are canceled at once)
+//     cannot keep everyone else's out. UDP addresses can be forged: many hosts, or one that
+//     lies, still can. sip_source_filter = enforce drops those before they get here, unless
+//     the address they forge is the trunk's.
 // pjsua's call slots are capped at kCallSlots (UaConfig::maxCalls, set at runtime;
 // pjproject's PJSUA_MAX_CALLS is only the ceiling). A line holds its handles until 500 ms
 // after it closes, and pjsua closes a call's media before it frees the call's slot
@@ -114,6 +122,7 @@ public:
     // real line (a trunk rings us a few times a minute), far below what pjmedia's I/O
     // queue can take (see above).
     static constexpr unsigned kMaxSetups = 16;
+    static constexpr unsigned kMaxSetupsPerSource = kMaxSetups / 2;
     static constexpr unsigned kWindowMs = 1000;
     // Requests without media, and BYEs, let through per window inside one call.
     static constexpr unsigned kMaxRequests = 20;
@@ -140,7 +149,8 @@ public:
     void flushLog();
 
 private:
-    enum Reason { kBusy, kStopping, kOverload, kMedia, kPending, kRequests, kReasons };
+    enum Reason { kBusy, kStopping, kOverload, kMedia, kPending, kRequests, kBadOffer, kBodyType,
+                  kReasons };
 
     static pj_bool_t onRxRequest(pjsip_rx_data* rdata);
     static void onLogTimer(void* self);
@@ -149,14 +159,18 @@ private:
     pj_bool_t screenInDialog(pjsip_rx_data* rdata);
     // The media lines pjsua would open transports for on this request.
     static unsigned mediaLines(pjsip_rx_data* rdata);
+    // kBadOffer or kBodyType for an INVITE whose body pjsua would refuse, or kReasons.
+    static Reason checkBody(pjsip_rx_data* rdata);
     // Gives switched-off media lines without a c= line one (see above). The parsed SDP is
     // cached in the request, so pjsua sees it completed.
     static void completeSdp(pjsip_rx_data* rdata);
     // Under mtx_: counts a request without media against the caps of the call with this
     // local tag, or false.
     bool admitRequestLocked(const std::string& tag, bool bye, std::chrono::steady_clock::time_point now);
-    // Under mtx_: counts `lines` against the window, or false if they do not fit.
-    bool admitLocked(unsigned lines, std::chrono::steady_clock::time_point now);
+    // Under mtx_: counts `lines` against the window, or false if they do not fit. `source`:
+    // the IP address of a new INVITE; empty inside a call, where only the total counts.
+    bool admitLocked(unsigned lines, std::chrono::steady_clock::time_point now,
+                     const std::string& source = std::string());
     void refuse(pjsip_rx_data* rdata, Reason why, bool again, bool logIt);
     // Under mtx_: whether this refusal gets a line of its own. `again`: a retransmission.
     bool logOneLocked(Reason r, bool again, std::chrono::steady_clock::time_point now);
@@ -171,7 +185,11 @@ private:
     // flushLog once the worker has stopped: one thread at a time, so the lock is never
     // contended; it is there so that nothing has to rely on that.
     std::mutex mtx_;
-    std::deque<std::chrono::steady_clock::time_point> setups_;  // one per media line
+    struct Setup {
+        std::chrono::steady_clock::time_point at;
+        std::string source;
+    };
+    std::deque<Setup> setups_;  // one per media line, so at most kMaxSetups
     // By local tag, the requests and the BYEs in each live call; empty ones are dropped.
     using Times = std::deque<std::chrono::steady_clock::time_point>;
     std::unordered_map<std::string, std::pair<Times, Times>> requests_;

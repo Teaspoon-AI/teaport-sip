@@ -13,8 +13,11 @@
              pile up is disconnected, and told of the call in progress when it reconnects
   log_lines  a caller whose Call-ID, name and requests hold escapes and text of the gateway's
              own log: the brain gets the Call-ID as it is, the log one printable word
+  hosts      the same for the host of a caller's Contact, which the gateway looks up for its BYE
+  digits     DTMF as fast as RTP packets can be sent: 40 digits, then 10 a second, reach the
+             brain and the log; the rest are counted; a digit after the flood gets through
 
-    agent_protocol.py [-b BINARY] [-p PORT]      ports PORT..PORT+5, not 5060. About 15 s.
+    agent_protocol.py [-b BINARY] [-p PORT]      ports PORT..PORT+8, not 5060. About 15 s.
 """
 import argparse
 import json
@@ -376,13 +379,85 @@ def log_lines(gw, check):
         check(f"log_lines: one {what} line, with the Call-ID as one word", n == 1, n)
 
 
+def hosts(gw, check):
+    agent = Agent(gw)
+    p = Phone(gw.target)
+    send = p.send
+    p.send = lambda t: send(re.sub(r"(Contact: <sip:caller@)[^>]+", "\\1[evil\x1b[31mTEST]", t))
+    p.dial()
+    if not check("hosts: the call comes in", agent.incoming(p.call_id) is not None):
+        return
+    agent.control(type="call.answer", call_id=p.call_id)
+    if not check("hosts: the call is up", p.pick_up() == 200
+                 and agent.state(p.call_id, "confirmed")):
+        return
+    agent.control(type="call.hangup", call_id=p.call_id)
+    check("hosts: the lookup of the caller's host fails",
+          gw.wait_log("could not be resolved", 20))
+    with open(gw.logpath, "rb") as f:
+        lines = f.read().split(b"\n")
+    bad = [ln for ln in lines if re.search(rb"[^\t -~]", ln)]
+    check("hosts: the whole log is printable ASCII", not bad, bad[:3])
+    check("hosts: the host is in it", any(b"[dns] evil?[31mTEST" in ln for ln in lines))
+
+
+def hosts_dns(gw, check):
+    hosts(gw, check)
+    check("hosts_dns: the DNS lookup was tried first", "DNS lookup failed" in gw.text())
+
+
+def digits(gw, check):
+    agent = Agent(gw)
+    p = Phone(gw.target)
+    body = (sdp([AUDIO], p.rtp.getsockname()[1]).replace("RTP/AVP 0", "RTP/AVP 0 101")
+            + "a=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-15\r\n")
+    p.send(p.head("INVITE", 1) + "Content-Type: application/sdp\r\n"
+           f"Content-Length: {len(body)}\r\n\r\n{body}")
+    agent.incoming(p.call_id)
+    agent.control(type="call.answer", call_id=p.call_id)
+    if not check("digits: the call is up", p.pick_up() == 200
+                 and agent.state(p.call_id, "confirmed")):
+        return
+    port = int(re.search(r"m=audio (\d+)", p.ok[2]).group(1))
+    seq = 0
+
+    def press(d):
+        nonlocal seq
+        seq += 1
+        p.rtp.sendto(struct.pack("!BBHII", 0x80, 101, seq, seq * 800, 7)
+                     + struct.pack("!BBH", d, 10, 160), ("127.0.0.1", port))
+
+    def got():
+        agent.wait(lambda m: False, 0.5)
+        return "".join(m["digit"] for m in agent.events if m["type"] == "dtmf")
+
+    start = time.monotonic()
+    for i in range(1000):
+        press(i % 10)
+        time.sleep(0.0005)
+    d = got()
+    most = 41 + 10 * (time.monotonic() - start)
+    check("digits: the first 40 arrive, in order", d.startswith("0123456789" * 4), d)
+    check("digits: the flood does not", len(d) <= most, (len(d), most))
+    time.sleep(0.5)
+    press(11)
+    check("digits: one after the flood does", got() == d + "#", got())
+    agent.control(type="call.hangup", call_id=p.call_id)
+    check("digits: the call ends", agent.state(p.call_id, "disconnected") is not None)
+    check("digits: the dropped ones are counted",
+          gw.wait_log("sent DTMF digits too fast: ", 3))
+    n = sum(" DTMF '" in ln for ln in gw.text().splitlines())
+    check("digits: one log line for each that arrived", n == len(d) + 1, n)
+
+
 LEVEL_4 = "log_level = 4\napp_log_level = 4\n"  # whole SIP messages in the log
-ROUNDS = (controls, parties, playout, streams, stall, log_lines)
+CONF = {log_lines: LEVEL_4, hosts: "nameserver = none\n", hosts_dns: "nameserver = 127.0.0.1:9\n"}
+ROUNDS = (controls, parties, playout, streams, stall, log_lines, hosts, hosts_dns, digits)
 
 
 def run_round(args, work, check, i, body):
     name = body.__name__
-    gw = Gateway(args.binary, work, name, args.port + i, {}, conf_extra="aec = false\n" + LEVEL_4 * (body is log_lines))
+    gw = Gateway(args.binary, work, name, args.port + i, {}, conf_extra="aec = false\n" + CONF.get(body, ""))
     try:
         body(gw, check)
         check(f"{name}: the gateway is still up", gw.alive())

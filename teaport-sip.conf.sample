@@ -15,7 +15,8 @@ id_uri = sip:svc@127.0.0.1
 
 # --- Registration ---
 # Set register = true and your provider's or PBX's registrar and credentials.
-# realm: the digest realm the credentials are for; * = any.
+# realm: the digest realm the credentials are for; * = any. If you know your provider's, set
+# it: the password's digest is then given for no other.
 register       = false
 #registrar_uri = sip:sip.example.com
 #realm         = *

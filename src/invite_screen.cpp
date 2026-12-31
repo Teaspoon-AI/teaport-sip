@@ -45,6 +45,8 @@ const char* const kReasonText[] = {
     "too many media lines in its offer (488)",
     "too many media changes in the call (491)",
     "too many requests in the call (503)",
+    "its SDP offer is not valid (400)",
+    "its body is not SDP (415)",
 };
 
 }  // namespace
@@ -81,9 +83,9 @@ bool InviteScreen::install() {
         return false;
     }
     fprintf(stderr, "[gw] INVITE screen: one call at a time (486), at most %u new calls per "
-                    "%u ms (503 beyond), %u pjsua call slots: at most %u of pjmedia's %d I/O "
-                    "queue handles\n",
-            kMaxSetups, kWindowMs, kCallSlots, kMaxHandles,
+                    "%u ms, %u from one address (503 beyond), %u pjsua call slots: at most "
+                    "%u of pjmedia's %d I/O queue handles\n",
+            kMaxSetups, kWindowMs, kMaxSetupsPerSource, kCallSlots, kMaxHandles,
             static_cast<int>(PJ_IOQUEUE_MAX_HANDLES));
     return true;
 }
@@ -129,11 +131,27 @@ unsigned InviteScreen::mediaLines(pjsip_rx_data* rdata) {
     return lines;
 }
 
-bool InviteScreen::admitLocked(unsigned lines, std::chrono::steady_clock::time_point now) {
+InviteScreen::Reason InviteScreen::checkBody(pjsip_rx_data* rdata) {
+    // The tests of pjsua_call_on_incoming, which makes them before it opens any media.
+    if (!rdata->msg_info.msg->body) return kReasons;
+    const pjsip_rdata_sdp_info* info = pjsip_rdata_get_sdp_info(rdata);
+    if (!info) return kReasons;  // out of memory; pjsua's to deal with
+    if (!info->body.ptr) return kBodyType;
+    if (info->sdp_err != PJ_SUCCESS || !info->sdp || info->sdp->media_count == 0) return kBadOffer;
+    return kReasons;
+}
+
+bool InviteScreen::admitLocked(unsigned lines, std::chrono::steady_clock::time_point now,
+                               const std::string& source) {
     const auto window = std::chrono::milliseconds(kWindowMs);
-    while (!setups_.empty() && now - setups_.front() >= window) setups_.pop_front();
+    while (!setups_.empty() && now - setups_.front().at >= window) setups_.pop_front();
     if (setups_.size() + lines > kMaxSetups) return false;
-    setups_.insert(setups_.end(), lines, now);
+    if (!source.empty()) {
+        const auto same = std::count_if(setups_.begin(), setups_.end(),
+                                        [&](const Setup& s) { return s.source == source; });
+        if (static_cast<unsigned>(same) + lines > kMaxSetupsPerSource) return false;
+    }
+    setups_.insert(setups_.end(), lines, Setup{now, source});
     return true;
 }
 
@@ -270,6 +288,7 @@ pj_bool_t InviteScreen::screen(pjsip_rx_data* rdata) {
             else if (gw_.lineBusy())
                 why = kBusy;
         }
+        if (why == kReasons) why = checkBody(rdata);
         const unsigned lines = why == kReasons ? mediaLines(rdata) : 0;
         std::lock_guard<std::mutex> lk(mtx_);
         if (why == kReasons) {
@@ -277,7 +296,7 @@ pj_bool_t InviteScreen::screen(pjsip_rx_data* rdata) {
             // At least 1: a call that opens no media still takes a slot.
             if (lines > kMaxMediaLines)
                 why = kMedia;
-            else if (!admitLocked(std::max(lines, 1u), now))
+            else if (!admitLocked(std::max(lines, 1u), now, rdata->pkt_info.src_name))
                 why = kOverload;
         }
         if (why != kReasons) {
@@ -308,6 +327,10 @@ void InviteScreen::refuse(pjsip_rx_data* rdata, Reason why, bool again, bool log
     static const pj_str_t kPendingText = pj_str(const_cast<char*>("Request Pending"));
     static const pj_str_t kRequestsText =
         pj_str(const_cast<char*>("Service Unavailable (too many requests)"));
+    static const pj_str_t kBadOfferText = pj_str(const_cast<char*>("Bad SDP"));
+    static const pj_str_t kBodyTypeText = pj_str(const_cast<char*>("Unsupported Media Type"));
+    pjsip_hdr extra;  // RFC 3261 21.4.13: a 415 says what would do
+    pj_list_init(&extra);
     int code = PJSIP_SC_SERVICE_UNAVAILABLE;
     const pj_str_t* text = &kOverloadText;
     switch (why) {
@@ -316,11 +339,20 @@ void InviteScreen::refuse(pjsip_rx_data* rdata, Reason why, bool again, bool log
         case kMedia:    code = PJSIP_SC_NOT_ACCEPTABLE_HERE; text = &kMediaText;    break;
         case kPending:  code = PJSIP_SC_REQUEST_PENDING;     text = &kPendingText;  break;
         case kRequests:                                      text = &kRequestsText; break;
+        case kBadOffer: code = PJSIP_SC_BAD_REQUEST;         text = &kBadOfferText; break;
+        case kBodyType:
+            code = PJSIP_SC_UNSUPPORTED_MEDIA_TYPE;
+            text = &kBodyTypeText;
+            if (pjsip_accept_hdr* accept = pjsip_accept_hdr_create(rdata->tp_info.pool)) {
+                accept->values[accept->count++] = pj_str(const_cast<char*>("application/sdp"));
+                pj_list_push_back(&extra, accept);
+            }
+            break;
         case kOverload:
         case kReasons:  break;
     }
     const pj_status_t st = pjsip_endpt_respond_stateless(pjsua_get_pjsip_endpt(), rdata, code,
-                                                         text, nullptr, nullptr);
+                                                         text, &extra, nullptr);
     if (logIt) {
         const std::string cid = rdata->msg_info.cid ? logWord(rdata->msg_info.cid->id)
                                                     : std::string("(none)");
@@ -455,11 +487,13 @@ void InviteScreen::summary(const char* when) {
     if (total)
         fprintf(stderr, "[call] ...and %u more requests refused %s, not logged one by one: "
                         "%u busy (486), %u while shutting down (503), %u over %u new calls "
-                        "per %u ms (503), %u with too many media lines (488), %u media "
-                        "changes (491) and %u other requests (503) in a call; %u of them "
-                        "retransmissions answered again\n",
+                        "per %u ms or %u from one address (503), %u with too many media lines "
+                        "(488), %u with a bad offer (400, 415), %u media changes (491) and %u "
+                        "other requests (503) in a call; %u of them retransmissions answered "
+                        "again\n",
                 total, when, n[kBusy], n[kStopping], n[kOverload], kMaxSetups, kWindowMs,
-                n[kMedia], n[kPending], n[kRequests], again);
+                kMaxSetupsPerSource, n[kMedia], n[kBadOffer] + n[kBodyType], n[kPending],
+                n[kRequests], again);
 }
 
 void InviteScreen::flushLog() {

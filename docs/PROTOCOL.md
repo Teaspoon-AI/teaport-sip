@@ -96,6 +96,8 @@ instead of greeting them from scratch).
 ```json
 {"type":"dtmf","call_id":"<sip-call-id>","digit":"5"}
 ```
+A call's first 40 digits come at any speed, and then 10 a second, saved up to 40 again while
+it is slower. Digits beyond that are dropped; the log counts them.
 
 `audio.mark` — the gateway has sent the caller everything you sent before the mark of this
 `name`; or, with `"cleared":true`, an `audio.clear` dropped some of it. Do not count on marks
@@ -202,8 +204,9 @@ answered `486 Busy Here` by the gateway itself, and the brain hears nothing of i
 
 The same goes for the gateway's other refusals: `503 Service
 Unavailable` while it is shutting down, `503` for a new call once 16 calls were
-set up in the last second (a flood, or a trunk's retry storm; no real line comes
-near it), and `488 Not Acceptable Here` for an offer with more than two audio or text
+set up in the last second, or 8 from the same IP address (a flood, or a trunk's retry
+storm; no real line comes near it), `400` for an offer that is not valid SDP, `415` for a
+body that is not SDP, and `488 Not Acceptable Here` for an offer with more than two audio or text
 streams. Inside a call, re-INVITEs that arrive faster than that get `491`, and other requests beyond 20
 a second `503`; the call goes on. The brain hears of none of them. A call that is set up reaches the brain as
 usual, so in a flood of INVITE+CANCEL the brain sees up to 16 short calls a second.

@@ -169,6 +169,10 @@ private:
     // Whether the caller's end has shown itself since the last time this was asked: an RTP
     // packet, or an RTCP report. True while the call is on hold, when none need come.
     bool mediaHeard();
+    // Whether another DTMF digit may go to the brain and the log now. A caller can send
+    // digits as fast as it can send RTP packets. Any thread.
+    bool admitDtmf();
+    static constexpr double kDtmfBurst = 40, kDtmfPerSecond = 10;
 
     using Clock = std::chrono::steady_clock;
     Gateway&                 gw_;
@@ -181,6 +185,11 @@ private:
     Clock::time_point        answeredAt_;
     Clock::time_point        heardAt_;           // the answer, then the last mediaHeard()
     unsigned                 heardCount_ = 0;    // packets and reports, at the last look
+    // For admitDtmf: digits come on pjmedia's worker (RTP) and on the SIP worker (INFO).
+    std::mutex               dtmfMtx_;
+    double                   dtmfTokens_ = kDtmfBurst;
+    Clock::time_point        dtmfAt_ = arrivedAt_;
+    unsigned long            dtmfDropped_ = 0;
     // Set on whichever thread reports DISCONNECTED (the SIP worker, which also runs a
     // brain's hangup, or main at shutdown); read on the SIP worker (the reaper, a brain
     // control's check in answerCall/hangupCall) and by Gateway::callFor's early out on
