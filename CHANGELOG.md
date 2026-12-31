@@ -12,6 +12,8 @@
   trunk address, besides the request going to one. If your provider delivers calls from
   addresses outside its registrar's DNS and challenges a BYE, list them in `sip_source_allow`;
   the `[auth]` line names the address.
+- Responses go to the address a request came from, whatever its Via `maddr` says, in every
+  `sip_source_filter` mode and not only in `enforce`.
 
 ## 0.7.0
 

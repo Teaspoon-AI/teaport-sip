@@ -78,10 +78,10 @@ gets a level-2 line.
 source addresses can be forged. A request forged from a trunk address passes, as it
 would without the filter, and its answers go to that address, the trunk, not to the
 forger. The one way a forger could have them sent to itself, a top Via `maddr`, is
-closed in `enforce` mode: the `maddr` of an accepted request is cleared before pjsip
+closed in every mode: the `maddr` of an accepted request is cleared before pjsip
 works out where to answer, so every response goes to the packet's source (its
 `rport`, else the sent-by port), and the `[acl]` line says so (`...; its Via maddr is
-ignored: the responses go to the source`). `log` mode leaves `maddr` alone. What a forger can still do blind (start a call whose SDP or Contact names its own
+ignored: the responses go to the source`). What a forger can still do blind (start a call whose SDP or Contact names its own
 address, say) no filter on source addresses can stop.
 
 The allowlist is matched on the packet's source IP (any port), never on anything the
@@ -114,7 +114,7 @@ the mercy of the list.
 |---|---|---|
 | `log` (default) | accepted | one `[acl] <METHOD> from <ip>:<port>: NOT on the allowlist; accepted` line per address and method |
 | `enforce` | dropped, nothing sent | one `[acl] <METHOD> from <ip>:<port>: not on the allowlist; dropped, nothing sent` line per address and method |
-| `off` | accepted | nothing (the requests are not looked at) |
+| `off` | accepted | nothing (only a Via `maddr` is looked at, and cleared) |
 
 In `log` and `enforce` each address and method on the allowlist gets one line too
 (`[acl] INVITE from 192.0.2.10:5060: on the allowlist (registrar: core1.example.net)`).
@@ -133,10 +133,9 @@ now: ...` shows every change as the registrar's addresses are learned. The defau
 `enforce` would drop those without a word: see
 [DEPLOY.md](DEPLOY.md#turning-on-the-source-allowlist) for the way to `enforce`.
 
-The list is kept in every mode, `off` included (the module then only notes where each
-REGISTER goes): the trunk credentials below are decided by it. So `off` still prints the
+The list is kept in every mode, `off` included (from where each REGISTER goes): the trunk credentials below are decided by it. So `off` still prints the
 list's own lines (`[acl] allowlist now: ...` as the registrar's addresses are learned,
-and the A-only `[acl] WARNING`); it never looks at, or logs, a request.
+and the A-only `[acl] WARNING`); it never checks, or logs, a request.
 
 ## Trunk credentials
 

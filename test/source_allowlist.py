@@ -23,17 +23,16 @@ them its socket is bound to.
      part of these requests may appear in the log, only `[acl] <METHOD> from
      127.33.0.3:<port>: ... dropped` lines. Then the controls: the same requests from
      127.33.0.2 and 127.33.1.77 are answered (INVITE rings, MESSAGE 403, OPTIONS 200,
-     REFER/SUBSCRIBE 403, BYE 481, the maddr INVITE's answer reaches the listener: the
-     reflection is real), transactions and descriptors do move, and their Call-IDs are
-     in the trace. While that call rings, an INVITE from the stranger still gets
+     REFER/SUBSCRIBE 403, BYE 481, the maddr INVITE's answer goes to its source),
+     transactions and descriptors do move, and their Call-IDs are in the trace. While that call rings, an INVITE from the stranger still gets
      nothing (not the INVITE screen's 486).
   2. log (port 5090, log_level 3): the stranger's requests are answered exactly as
-     before (INVITE rings, 403, 200), and each method gets one `NOT on the allowlist;
-     accepted` line with the source address and port and nothing the sender wrote;
+     before (INVITE rings, 403, 200; an INVITE with a Via maddr at its source, never at the
+     maddr), and each method gets one `NOT on the allowlist; accepted` line with the source address and port and nothing the sender wrote;
      repeats are counted. 40 sources in a burst: at most 5 lines a second, and the rest
      are summed up in the summary line the gateway writes at shutdown.
-  3. off (port 5091): no filter (a stranger's OPTIONS gets 200), no `[acl]` line but the
-     one that says so.
+  3. off (port 5091): no filter (a stranger's OPTIONS gets 200, a Via maddr is
+     ignored all the same), no `[acl]` line but the one that says so.
   4. enforce with a registrar (127.33.8.x, port 5089): an in-process DNS stub publishes
      _sip._udp.trunk.test with three targets (a, b via a CNAME, c), all registrars, and
      fails its first 4 s. Before the name resolves, even a's OPTIONS is dropped. Once it
@@ -390,8 +389,7 @@ def enforce_round(binary, work, check):
         check(f"{label}: control: {name} from {src.ip} answered {want}", want in codes, codes)
     # A request from an allowed address (as anyone can forge over UDP) whose Via maddr
     # names somewhere else (at the sent-by port, which is the listener's): accepted, but its
-    # answers go to the packet's source (rport), never to the maddr (the log round shows
-    # they do go there without enforce).
+    # answers go to the packet's source (rport), never to the maddr.
     c = f"maddr-ok-{rand_token(12)}@acl33"
     allowed.send(request("INVITE", allowed, gw.target, c, body=sdp(ALLOWED),
                          via=f"SIP/2.0/UDP {ALLOWED}:{ok_maddr.port};"
@@ -432,6 +430,16 @@ def enforce_round(binary, work, check):
 # 2. log mode
 # ---------------------------------------------------------------------------
 
+def maddr_checks(check, label, cid, probe, maddr_l):
+    """A request `cid` of `probe` whose Via names `maddr_l` was answered to `probe` alone."""
+    got = maddr_l.recv_all(1.0)
+    check(f"{label}: a request with Via maddr: nothing reaches the maddr address", not got,
+          [m[0] for m in got])
+    back = [m for m in probe.recv_all(0.3) if h(m[1], "call-id") == cid]
+    check(f"{label}: ...it is answered to its source, without the maddr",
+          bool(back) and not any("maddr" in h(m[1], "via") for m in back), [m[0] for m in back])
+
+
 def log_round(binary, work, check):
     label = "log"
     gw = Gateway(binary, work, "log", base_conf(
@@ -453,19 +461,20 @@ def log_round(binary, work, check):
         check(f"{label}: a stranger's {name} is answered as before ({want})", want in codes, codes)
         if name == "INVITE":
             cancel(stranger, gw.target, p[name][1])
-    # Via maddr in log mode: left alone (the enforce round's comparison).
+    # Via maddr in log mode: cleared, as in the enforce round.
     maddr_l = Probe(MADDR)
     c = f"maddr-log-{rand_token(12)}@acl33"
     mtext = request("INVITE", stranger, gw.target, c, body=sdp(STRANGER),
                     via=f"SIP/2.0/UDP {STRANGER}:{maddr_l.port};branch=z9hG4bK{rand_token()};"
-                        f"maddr={MADDR}")
+                        f"rport;maddr={MADDR}")
     stranger.send(mtext, gw.target)
-    got = maddr_l.recv_all(1.0)
-    check(f"{label}: an INVITE with Via maddr is answered at the maddr address, as before "
-          "(log mode changes nothing; enforce does)",
-          any(h(m[1], "call-id") == c for m in got), [m[0] for m in got])
+    maddr_checks(check, label, c, stranger, maddr_l)
     cancel(stranger, gw.target, mtext)
     maddr_l.close()
+    check(f"{label}: ...and the [acl] line says the maddr was ignored",
+          any(ln.startswith(f"[acl] INVITE from {STRANGER}:{stranger.port}: NOT on the allowlist; "
+                            "accepted (sip_source_filter = log); its Via maddr is ignored")
+              for ln in gw.lines("[acl]")), acl_lines_for(gw, STRANGER))
     acl = acl_lines_for(gw, STRANGER)
     for m in expect:
         check(f"{label}: '[acl] {m} from {STRANGER}:<port>: NOT on the allowlist; accepted'",
@@ -501,9 +510,9 @@ def log_round(binary, work, check):
         x.close()
     finish(gw, check, label)
     summ = [ln for ln in gw.lines("[acl] ...and")]
-    # The stranger's repeats (the maddr INVITE and its CANCEL, the second OPTIONS), and the
-    # burst's sources without a line.
-    want = 3 + 40 - len(own)
+    # The stranger's second OPTIONS, and the burst's sources without a line. (Its requests with
+    # a maddr have lines of their own.)
+    want = 1 + 40 - len(own)
     m = re.search(r"\.\.\.and (\d+) more requests from (\d+) address", summ[-1]) if summ else None
     check(f"{label}: the rest are summed up at shutdown ({want} requests)",
           bool(m) and int(m.group(1)) == want and "before the gateway stopped" in summ[-1]
@@ -624,6 +633,13 @@ def off_round(binary, work, check):
     got = stranger.recv_all(1.0)
     check(f"{label}: a stranger's OPTIONS gets 200", any(status_of(m) == 200 for m in got),
           [m[0] for m in got])
+    maddr_l = Probe(MADDR)
+    c = f"maddr-off-{rand_token(12)}@acl33"
+    stranger.send(request("OPTIONS", stranger, gw.target, c,
+                          via=f"SIP/2.0/UDP {STRANGER}:{maddr_l.port};branch=z9hG4bK{rand_token()};"
+                              f"rport;maddr={MADDR}"), gw.target)
+    maddr_checks(check, label, c, stranger, maddr_l)
+    maddr_l.close()
     acl = gw.lines("[acl]")
     check(f"{label}: one [acl] line, saying the filter is off",
           len(acl) == 1 and acl[0].startswith("[acl] source filter OFF"), acl)

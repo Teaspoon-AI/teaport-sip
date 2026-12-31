@@ -18,3 +18,5 @@ Known limits, not vulnerabilities in themselves:
   exposure; it is not authentication.
 - The default is `log`, which accepts requests from anyone. See
   [turning on the allowlist](docs/DEPLOY.md#turning-on-the-source-allowlist).
+- Requests inside a call (its BYE, a refresh) go where the caller's Contact and Record-Route
+  say, as SIP requires. If that matters on your network, firewall the host's outbound UDP.
