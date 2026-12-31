@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.1 - unreleased
+
+- `log_level` and `app_log_level` default to 3. From 4 up, whole SIP messages go to the log,
+  with callers' numbers and login digests.
+- Text that a caller or a registrar chose is logged as printable ASCII of a bounded length.
+  The agent still gets it unchanged.
+- `deploy-gateway.sh` counts only the gateway's own whole log lines when it checks that no call
+  is up, and takes the line for busy when it cannot see the gateway's sockets.
+
 ## 0.7.0
 
 The first public release.

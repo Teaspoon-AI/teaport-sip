@@ -120,7 +120,7 @@ public:
     static constexpr unsigned kMaxByes = 4;
     // Refusals logged one by one per window; the rest are counted, and summed up in one
     // line when the window ends. That keeps a flood out of the journal at
-    // log level 3; at 4 (log_level / app_log_level, the built-in default) pjsua's own
+    // log level 3; at 4 (log_level / app_log_level) pjsua's own
     // trace still logs every SIP message.
     static constexpr unsigned kLogPerWindow = 5;
     // Refusals remembered for their retransmissions (see above): 64 x T1 (500 ms), and

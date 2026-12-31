@@ -17,6 +17,7 @@
 
 #include "ipc/json_util.h"
 #include "ipc/protocol.h"
+#include "log_text.h"
 
 namespace teaport {
 
@@ -304,7 +305,8 @@ bool UdsServer::sendAudioIn(uint32_t stream, const uint8_t* pcm, size_t len) {
 }
 
 void UdsServer::sendError(const char* code, const std::string& message) {
-    logmsg("told the brain: %s: %s", code, message.c_str());
+    // It can quote the brain's own words, or a caller's Call-ID.
+    logmsg("told the brain: %s: %s", code, logText(message, 256).c_str());
     sendControl(std::string("{\"type\":\"error\",\"code\":\"") + code + "\",\"message\":\"" +
                 json::escape(message, 512) + "\"}");
 }

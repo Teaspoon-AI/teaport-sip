@@ -10,6 +10,7 @@
 // uses it, under PJSUA_LOCK.
 #include <pjsua-lib/pjsua_internal.h>
 
+#include "log_text.h"
 #include "source_allowlist.h"
 
 namespace teaport {
@@ -26,21 +27,7 @@ std::string addrText(const pj_sockaddr& sa) {
     return buf;
 }
 
-// Printable ASCII only, at most `max` characters, and no quotes: the sender chose it.
-std::string printable(const pj_str_t& s, size_t max = 64) {
-    std::string out;
-    for (pj_ssize_t i = 0; i < s.slen; ++i) {
-        if (out.size() == max) {
-            out += "...";
-            break;
-        }
-        const char c = s.ptr[i];
-        out += (c >= 0x20 && c < 0x7f && c != '"' && c != '\\') ? c : '?';
-    }
-    return out;
-}
-
-std::string methodText(const pjsip_method& m) { return printable(m.name, 24); }
+std::string methodText(const pjsip_method& m) { return logWord(m.name, 24); }
 
 bool isCredentialHeader(const pjsip_hdr* hdr) {
     if (hdr->type == PJSIP_H_AUTHORIZATION || hdr->type == PJSIP_H_PROXY_AUTHORIZATION)
@@ -167,7 +154,8 @@ void TrunkAuth::onChallenge(pj::OnAuthChallengeParam& prm) {
             const pj_str_t& r = hdr->challenge.digest.realm;
             // The first kMaxRealmsLogged, then a count: the challenger chooses how many.
             if (++nRealms <= kMaxRealmsLogged)
-                realms += std::string(realms.empty() ? "" : ", ") + "\"" + printable(r) + "\"";
+                realms += std::string(realms.empty() ? "" : ", ") + "\"" +
+                          logText(r, 64, "\"\\") + "\"";
             // pjsip matches a credential's realm case-insensitively (auth_find_cred).
             if (realm_ != "*" && pj_stricmp(&r, &conf) != 0) realmsOk = false;
         }
@@ -248,7 +236,7 @@ pj_status_t TrunkAuth::guard(pjsip_tx_data* tdata) {
     if (tdata->tp_info.dst_addr_len > 0 && allow_.isTrunk(tdata->tp_info.dst_addr))
         return PJ_SUCCESS;
     log("[auth] BLOCKED a " + methodText(msg->line.req.method) + " carrying credentials (" +
-        printable(cred->name, 24) + ") to " +
+        logWord(cred->name, 24) + ") to " +
         (tdata->tp_info.dst_addr_len > 0 ? addrText(tdata->tp_info.dst_addr)
                                          : std::string("(unknown)")) +
         ", which is not a trunk address: not sent (this should never happen, "

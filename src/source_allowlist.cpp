@@ -8,6 +8,8 @@
 
 #include <pjsua-lib/pjsua.h>  // pjsua_get_pjsip_endpt, pjsua_schedule_timer2
 
+#include "log_text.h"
+
 namespace teaport {
 
 namespace {
@@ -15,20 +17,8 @@ namespace {
 SourceAllowlist* g_allow = nullptr;
 pjsip_module     g_module = {};
 
-// The method as the log may show it: printable ASCII, at most 24 characters. It is
-// whatever the sender put in the request line.
-std::string methodText(const pjsip_method& m) {
-    std::string out;
-    for (pj_ssize_t i = 0; i < m.name.slen; ++i) {
-        if (out.size() == 24) {
-            out += "...";
-            break;
-        }
-        const char c = m.name.ptr[i];
-        out += (c >= 0x21 && c <= 0x7e) ? c : '?';
-    }
-    return out.empty() ? std::string("(none)") : out;
-}
+// The method as the log may show it. It is whatever the sender put in the request line.
+std::string methodText(const pjsip_method& m) { return logWord(m.name, 24); }
 
 // The SIP methods of RFC 3261 and its extensions (3262, 3265/6665, 3311, 3428, 3515,
 // 3903, 6086). Method names are case-sensitive.
@@ -45,10 +35,6 @@ std::string sourceText(const pjsip_rx_data* rdata) {
     const bool v6 = rdata->pkt_info.src_addr.addr.sa_family == pj_AF_INET6();
     return (v6 ? "[" : "") + std::string(rdata->pkt_info.src_name) + (v6 ? "]:" : ":") +
            std::to_string(rdata->pkt_info.src_port);
-}
-
-std::string pjToStd(const pj_str_t& s) {
-    return std::string(s.ptr, s.slen > 0 ? static_cast<size_t>(s.slen) : 0);
 }
 
 }  // namespace
@@ -232,7 +218,7 @@ void SourceAllowlist::learnRegistrar(const std::string& host, const pjsip_server
         char buf[PJ_INET6_ADDRSTRLEN];
         pj_sockaddr_print(&a.entry[i].addr, buf, sizeof(buf), 0);
         l.text = buf;
-        l.name = a.entry[i].name.slen > 0 ? pjToStd(a.entry[i].name) : host;
+        l.name = a.entry[i].name.slen > 0 ? logText(a.entry[i].name, 255) : host;  // from DNS
         found.push_back(std::move(l));
     }
     if (found.empty()) return;

@@ -8,6 +8,7 @@
 #include "call.h"
 #include "ipc/json_util.h"
 #include "ipc/protocol.h"
+#include "log_text.h"
 #include "sdnotify.h"
 #include "transfer_refusal.h"
 
@@ -249,7 +250,7 @@ void Gateway::onBrainConnected() {
 
     std::string what = replayed.callId.empty()
         ? std::string("hello, no call to replay")
-        : "hello + replay of call " + replayed.callId + " (state=" +
+        : "hello + replay of call " + logWord(replayed.callId) + " (state=" +
               (replayed.state.empty() ? std::string("none sent yet") : replayed.state) + ")";
     if (failedAt)
         fprintf(stderr,
@@ -278,7 +279,7 @@ void Gateway::onBrainDisconnected() {
         fprintf(stderr,
                 "[gw] brain socket closed mid-call (%s, state=%s); the call stays up and "
                 "is replayed to the next brain that connects; flushed %zu playout frames\n",
-                c.callId.c_str(), c.state.empty() ? "none sent yet" : c.state.c_str(),
+                logWord(c.callId).c_str(), c.state.empty() ? "none sent yet" : c.state.c_str(),
                 fl.playout);
 }
 
@@ -325,7 +326,7 @@ void Gateway::forgetCall(const std::string& callId) {
     }
     if (forgot)
         fprintf(stderr, "[gw] call %s: state unknown, so it will not be replayed to a "
-                        "brain that connects later\n", callId.c_str());
+                        "brain that connects later\n", logWord(callId).c_str());
 }
 
 void Gateway::waitForHangups() {
@@ -563,7 +564,7 @@ void Gateway::queueControl(const std::string& type, std::shared_ptr<TeaportCall>
     }
     // A control that was not queued releases its call here, outside controlMtx_.
     if (refused)
-        fprintf(stderr, "[gw] %s for call %s: %s%s%s; ignored\n", type.c_str(), id.c_str(),
+        fprintf(stderr, "[gw] %s for call %s: %s%s%s; ignored\n", type.c_str(), logWord(id).c_str(),
                 refused, err[0] ? ": " : "", err);
 }
 
@@ -647,7 +648,7 @@ void Gateway::closeControls() {
     { std::lock_guard<std::mutex> running(controlRunMtx_); }
     for (const Control& c : dropped)
         fprintf(stderr, "[gw] %s for call %s: the gateway is stopping; dropped\n",
-                c.type.c_str(), c.call->callId().c_str());
+                c.type.c_str(), logWord(c.call->callId()).c_str());
     // `dropped` releases its calls here, on main: retired, and deleted by
     // ~TeaportAccount or by run() before libDestroy.
 }

@@ -37,9 +37,10 @@ WantedBy=multi-user.target
 - With `WatchdogSec`, systemd restarts a gateway whose SIP thread hangs. Keep it at 120 or
   more: with every nameserver silent, name lookups hold that thread for about a minute.
 - The config holds the trunk password: `chmod 600`, owned by the service's user.
-- Use `log_level = 3` and `app_log_level = 3`: at 4, whole SIP messages go to the journal.
-  Callers' numbers are logged at every level, one `[call] incoming` line per call, so set the
-  journal's retention accordingly.
+- Leave `log_level` and `app_log_level` at 3, the default. From 4 up, whole SIP messages go to
+  the journal, with callers' numbers and login digests
+  ([more](CONFIGURATION.md#the-log)). Callers' numbers are logged at every level, one
+  `[call] incoming` line per call, so set the journal's retention accordingly.
 - Whatever file `ExecStart` names is what the next restart runs, and that restart may not be
   yours. Never build in place.
 
@@ -71,7 +72,8 @@ back is the same command** with the old release's name.
 
 Its paths default to teaport's: `TEAPORT_SIP_LIVE` is the path `ExecStart` runs,
 `TEAPORT_SIP_RELEASES` the releases directory, `TEAPORT_SIP_UNIT` the unit. The idle check
-reads the journal, so it needs a user who may.
+reads the journal and the gateway's open sockets, so it needs `ss` and a user who may see both;
+when it cannot tell, it takes the line for busy.
 
 An older binary skips config keys it does not know, with a warning. `switch` refuses a
 target that warns; `TEAPORT_SIP_ALLOW_CONFIG_WARNINGS=1` accepts it.

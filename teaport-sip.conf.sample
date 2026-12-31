@@ -86,8 +86,11 @@ uds_path = /tmp/teaport-sip.sock
 # answered 180 Ringing at once, so the caller hears ringback until the brain
 # answers (or until they give up, if it never does).
 auto_answer   = true
-log_level     = 4
-app_log_level = 4
+# pjsua's own log, 0 to 6: how much it writes, and how much of that reaches the journal.
+# From 4 up it writes every SIP message whole: callers' numbers, login digests, and text a
+# caller chose, unfiltered. Raise both only to look into a problem, then put them back.
+log_level     = 3
+app_log_level = 3
 
 # --- Echo cancellation (AEC) ---
 # Cancel the bot's own audio (what we play out to the caller) out of the caller

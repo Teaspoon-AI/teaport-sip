@@ -41,6 +41,18 @@ only the gateway and the brain can enter, such as a systemd `RuntimeDirectory`. 
 the gateway replaces a stale socket, but refuses to start if the path is a live one or
 anything that is not a socket.
 
+## The log
+
+Everything goes to stdout and stderr. The gateway's own lines start with a tag such as
+`[call]`. What a caller or a registrar wrote (Call-IDs, addresses, reason texts) is printed in
+them as printable ASCII of a bounded length, with `?` for the rest; the agent gets the original. pjsua's lines start with the time, and even
+at 3 its summary of a finished call has the caller's display name as it came.
+
+`log_level` (how much pjsua writes) and `app_log_level` (how much of that is printed) default
+to 3. **From 4 up, pjsua writes every SIP message whole**, as it came: callers' numbers, the
+digests of the trunk login, and any text a caller put in it, which can pass for other log
+lines. Use 4 to look into a problem, then go back.
+
 ## Echo cancellation
 
 `aec` (on by default) takes the bot's own voice out of the caller's audio before the brain
