@@ -158,10 +158,17 @@ absent no-key-echo   'c2VjcmV0'
 # numbers are whole numbers in range, and a '#' inside a value is part of it
 num() { printf 'sip_port = 5099\nregister = false\nuds_path = %s\n%s\n' "$u" "$2" >"$work/num-$1.conf"; }
 num suffix 'reg_timeout = 5m'; num negative 'aec_tail_ms = -1'; num level 'log_level = 9'
+num limits "$(printf 'ring_timeout = 0\nmedia_timeout = 0\nmax_call_time = 0')"
+num ring 'ring_timeout = -1'; num media 'media_timeout = 60s'; num maxcall 'max_call_time = 100000'
 num comment 'reg_timeout = 60   # seconds'; num hash 'sip_source_filter = off#x'
 check num-suffix     78 'reg_timeout must be a number in 1\.\.86400 \(got "5m"\)' --check-config "$work/num-suffix.conf"
 check num-negative   78 'aec_tail_ms must be a number'  --check-config "$work/num-negative.conf"
 check num-level      78 'log_level must be a number in 0\.\.6' --check-config "$work/num-level.conf"
+check num-limits     0  'OK \(--check-config: not starting\)' --check-config "$work/num-limits.conf"
+absent num-limits-known 'unknown key'
+check num-ring       78 'ring_timeout must be a number in 0\.\.86400' --check-config "$work/num-ring.conf"
+check num-media      78 'media_timeout must be a number in 0\.\.86400' --check-config "$work/num-media.conf"
+check num-maxcall    78 'max_call_time must be a number in 0\.\.86400' --check-config "$work/num-maxcall.conf"
 check num-comment    0  'OK \(--check-config: not starting\)' --check-config "$work/num-comment.conf"
 check hash-in-value  78 'sip_source_filter = "off#x" is not one of' --check-config "$work/num-hash.conf"
 # registration that could never work is refused, or at least said

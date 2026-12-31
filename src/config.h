@@ -164,6 +164,12 @@ struct Config {
 
     // --- Behaviour ---
     bool        autoAnswer  = true;  // answer inbound calls with 200 immediately
+    // --- Call limits, in seconds; 0 = no limit ---
+    // There is one line, so a call that nobody ends turns every later caller away.
+    int         ringTimeout  = 180;   // not answered by then: refused 480
+    int         mediaTimeout = 60;    // answered, and no RTP or RTCP for this long: hung up
+                                      // (not while on hold; see TeaportCall::checkLimits)
+    int         maxCallTime  = 7200;  // from the answer: hung up
     int         logLevel    = 4;     // PJSUA2 log level 0..6
     int         appLogLevel = 4;
 
@@ -440,6 +446,9 @@ inline bool loadConfig(const std::string& path, Config& cfg) {
                 cfg.errors.push_back("auto_answer = \"" + val + "\" is not a boolean "
                                      "(true/false, yes/no, on/off, 1/0)");
         }
+        else if (key == "ring_timeout")   intKey(key, val, 0, 86400, cfg.ringTimeout);
+        else if (key == "media_timeout")  intKey(key, val, 0, 86400, cfg.mediaTimeout);
+        else if (key == "max_call_time")  intKey(key, val, 0, 86400, cfg.maxCallTime);
         else if (key == "log_level")      intKey(key, val, 0, 6, cfg.logLevel);
         else if (key == "app_log_level")  intKey(key, val, 0, 6, cfg.appLogLevel);
         else if (key == "aec")            cfg.aec          = detail::asBool(val, "aec");

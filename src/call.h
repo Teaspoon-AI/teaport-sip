@@ -6,6 +6,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <memory>
 #include <mutex>
@@ -130,7 +131,11 @@ public:
     // has ended (or left its pjsua slot), and true when they asked pjsua.
     bool answerCall();  // 200 OK
     void ringCall();    // 180 Ringing (auto_answer=false: the brain answers later)
-    bool hangupCall();  // 603 if not answered yet, BYE if up
+    // `code` (603) if not answered yet, BYE if up.
+    bool hangupCall(pjsip_status_code code = PJSIP_SC_DECLINE);
+    // Hangs the call up if it has reached one of the config's limits (ring_timeout,
+    // media_timeout, max_call_time). SIP worker, once a second (Gateway::runLimits).
+    void checkLimits();
 
     const std::string& callId() const { return callId_; }
     // The number of its audio stream, set once from onIncomingCall, before any media.
@@ -161,12 +166,21 @@ private:
     // Points this pj::Call at no slot, so ~Call leaves pjsua's call table alone. Only
     // from ~TeaportCall; see there.
     void detachFromSlot();
+    // Whether the caller's end has shown itself since the last time this was asked: an RTP
+    // packet, or an RTCP report. True while the call is on hold, when none need come.
+    bool mediaHeard();
 
+    using Clock = std::chrono::steady_clock;
     Gateway&                 gw_;
     std::unique_ptr<TapPort> tap_;
     std::string              callId_;
     uint32_t                 stream_ = 0;
     bool                     answered_ = false;  // 200 sent (answerCall's threads only)
+    // For checkLimits; SIP worker only.
+    const Clock::time_point  arrivedAt_ = Clock::now();
+    Clock::time_point        answeredAt_;
+    Clock::time_point        heardAt_;           // the answer, then the last mediaHeard()
+    unsigned                 heardCount_ = 0;    // packets and reports, at the last look
     // Set on whichever thread reports DISCONNECTED (the SIP worker, which also runs a
     // brain's hangup, or main at shutdown); read on the SIP worker (the reaper, a brain
     // control's check in answerCall/hangupCall) and by Gateway::callFor's early out on

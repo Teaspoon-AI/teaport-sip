@@ -350,6 +350,7 @@ bool TeaportCall::answerCall() {
     try {
         answer(prm);
         answered_ = true;
+        answeredAt_ = heardAt_ = Clock::now();
     } catch (pj::Error& e) {
         fprintf(stderr, "[call] answer failed: %s\n", e.info().c_str());
     }
@@ -367,17 +368,73 @@ void TeaportCall::ringCall() {
     }
 }
 
-bool TeaportCall::hangupCall() {
+bool TeaportCall::hangupCall(pjsip_status_code code) {
     if (disconnected_ || !ownsSlot()) return false;  // see answerCall
     gw_.testHookControlAct("call.hangup");  // a no-op unless the test hook is set
     pj::CallOpParam prm;
-    prm.statusCode = PJSIP_SC_DECLINE;  // 603 if not yet answered; BYE if up
+    prm.statusCode = code;  // if not yet answered; BYE if up
     try {
         hangup(prm);
     } catch (pj::Error& e) {
         fprintf(stderr, "[call] hangup failed: %s\n", e.info().c_str());
     }
     return true;
+}
+
+bool TeaportCall::mediaHeard() {
+    pjsua_call_info ci;
+    if (pjsua_call_get_info(getId(), &ci) != PJ_SUCCESS) return false;
+    for (unsigned i = 0; i < ci.media_cnt; ++i) {
+        // The first active audio line, as in onCallMediaState.
+        const pjsua_call_media_info& m = ci.media[i];
+        if (m.type != PJMEDIA_TYPE_AUDIO) continue;
+        if (m.status == PJSUA_CALL_MEDIA_REMOTE_HOLD) return true;
+        if (m.status != PJSUA_CALL_MEDIA_ACTIVE) continue;
+        pjsua_stream_stat st;
+        if (pjsua_call_get_stream_stat(getId(), m.index, &st) != PJ_SUCCESS) return false;
+        // rx.pkt: every RTP packet, comfort noise and DTMF included. tx.update_cnt: the
+        // RTCP reports on what we send. (pjmedia does not count an RTCP packet without a
+        // report block, which an end sends only while it hears nothing from us; with the
+        // usual codecs we send at least every 5 s, silence or not.) Both start again from 0
+        // when a re-INVITE changes the media, so look for a change, not for more.
+        const unsigned count = st.rtcp.rx.pkt + st.rtcp.tx.update_cnt;
+        const bool heard = count != 0 && count != heardCount_;
+        heardCount_ = count;
+        return heard;
+    }
+    return false;
+}
+
+void TeaportCall::checkLimits() {
+    // On the SIP worker, like a brain's control, so neither the caller's CANCEL or BYE nor
+    // a brain's answer can come between the checks here and the hangup, and the slot is
+    // still this call's (see answerCall).
+    if (disconnected_ || !ownsSlot()) return;
+    const Config& cfg = gw_.config();
+    const Clock::time_point now = Clock::now();
+    const auto over = [now](Clock::time_point since, int limit) {
+        return limit > 0 && now - since >= std::chrono::seconds(limit);
+    };
+    if (!answered_) {
+        if (!over(arrivedAt_, cfg.ringTimeout)) return;
+        fprintf(stderr, "[call] %s refused (480): not answered within %d s (ring_timeout)\n",
+                callId_.c_str(), cfg.ringTimeout);
+        hangupCall(PJSIP_SC_TEMPORARILY_UNAVAILABLE);
+        return;
+    }
+    // A caller who never ACKs our 200 needs no limit here: pjsip gives up on the ACK after
+    // 32 s and sends the BYE itself, and the call ends with the answer to it, or 32 s later
+    // without one.
+    if (cfg.mediaTimeout > 0 && mediaHeard()) heardAt_ = now;
+    if (over(answeredAt_, cfg.maxCallTime))
+        fprintf(stderr, "[call] %s hung up: it has lasted %d s (max_call_time)\n",
+                callId_.c_str(), cfg.maxCallTime);
+    else if (over(heardAt_, cfg.mediaTimeout))
+        fprintf(stderr, "[call] %s hung up: no RTP or RTCP from the caller for %d s "
+                        "(media_timeout)\n", callId_.c_str(), cfg.mediaTimeout);
+    else
+        return;
+    hangupCall();
 }
 
 void TeaportCall::onCallState(pj::OnCallStateParam& prm) {

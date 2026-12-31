@@ -6,6 +6,9 @@
   there; before, pjmedia took it from any address and followed it. If a far end sends from
   another address than its SDP names (behind a NAT, say), the log says so: set the new
   `rtp_source = any` to have the old behaviour back.
+- One call can no longer hold the line for good. New limits, in seconds, 0 for none:
+  `ring_timeout` (180) refuses a call that is not answered, `media_timeout` (60) hangs up one
+  from which no RTP or RTCP arrives, except on hold, and `max_call_time` (7200) any call.
 
 ## 0.7.0
 

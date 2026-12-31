@@ -94,8 +94,17 @@ uds_path = /tmp/teaport-sip.sock
 # auto_answer=true answers inbound INVITEs with 200 immediately. Set false to
 # have the brain drive answering via a call.answer control message: the INVITE is
 # answered 180 Ringing at once, so the caller hears ringback until the brain
-# answers (or until they give up, if it never does).
+# answers, they give up, or ring_timeout ends it.
 auto_answer   = true
+# Call limits, in seconds (0 = no limit): there is one line, so a call that nobody ends
+# would keep every other caller out.
+#   ring_timeout   a call not answered by then is refused (480)
+#   media_timeout  an answered call that sends nothing (no RTP, no RTCP) for this long is
+#                  hung up, unless it is on hold
+#   max_call_time  a call is hung up this long after its answer, on hold or not
+#ring_timeout  = 180
+#media_timeout = 60
+#max_call_time = 7200
 log_level     = 4
 app_log_level = 4
 

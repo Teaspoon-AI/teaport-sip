@@ -17,6 +17,7 @@ Python 3.8; those marked † also `python3-numpy` and the `pjsua` that
 | `unit_digest.cpp` | PJSIP's MD5 and our SHA-256 digests, against RFC 7616's example |
 | `run_cli_args.sh` | A bad command line, config or brain socket is refused, never guessed at |
 | `ring_before_answer.py` | 180 until the brain answers; a second caller gets 486 |
+| `call_limits.py` | An unanswered, silent or endless call is ended and the next caller gets through; hold, comfort noise and RTCP keep a call up. 40 s |
 | `run_direct_call.sh` † | A 440 Hz tone comes back from a real call by IP address |
 | `run_asterisk_call.sh` † | The same through a registered extension on Asterisk; needs Docker |
 | `run_reconnect.sh` † | The brain is killed mid-call; the next one is told of the call, and hears no stale audio |
