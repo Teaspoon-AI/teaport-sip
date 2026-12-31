@@ -217,7 +217,8 @@ public:
     void noteSipThread();
     // main, at teardown, before the account and its calls go: drops the controls still
     // queued (logged), refuses later ones, and waits for one the SIP worker is running.
-    // After it, no brain control runs, and timers still pending find nothing to do.
+    // After it, no brain control and no limit runs, and timers still pending find nothing
+    // to do.
     void closeControls();
 
     // Control messages -> brain. call.incoming and call.state also record the
@@ -277,6 +278,12 @@ private:
     static void onWatchdogTimer(void* gw);
     unsigned    watchdogMs_ = 0;  // how often to tell systemd; 0: not asked to
     void runControls();
+    // The call limits run on the SIP worker too: a timer that comes round every second looks
+    // at the active call (runLimits). It holds no call, so a call that ends, is deleted or
+    // gives its slot to a newer one leaves nothing pending behind it.
+    static void onLimitTimer(void* gw);
+    void scheduleLimits();
+    void runLimits();
     // From run() at shutdown, after hangupAllCalls (main thread).
     void waitForHangups();
 
@@ -311,7 +318,8 @@ private:
     // controlMtx_ is held only to queue, take or drop controls and to schedule the timer
     // (pjsua's timer locks, which the timer callback does not hold while it runs us);
     // never across a control. controlRunMtx_ is held by the SIP worker while it runs
-    // controls, so closeControls can wait one out; nothing else is held when it is taken.
+    // controls or limits, so closeControls can wait one out; nothing else is held when it is
+    // taken.
     std::mutex                                controlMtx_;
     std::deque<Control>                       controls_;          // guarded by controlMtx_
     bool                                      controlsClosed_ = false;  // controlMtx_

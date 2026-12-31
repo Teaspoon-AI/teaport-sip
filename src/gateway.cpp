@@ -35,9 +35,12 @@ struct BrainControlScope {
     BrainControlScope& operator=(const BrainControlScope&) = delete;
 };
 
-// True while this thread is inside Gateway::runControls. pjsua can poll its events from
-// inside its own calls (see runControls); a control timer that fires there, nested in a
-// control's act, must not run the queue again on the same thread.
+// How often the active call is held against its limits (Gateway::runLimits).
+constexpr unsigned kLimitCheckMs = 1000;
+
+// True while this thread is inside Gateway::runControls or runLimits. pjsua can poll its
+// events from inside its own calls (see runControls); a timer that fires there, nested in
+// a control's act or a limit's hangup, must run neither again on the same thread.
 thread_local bool tlRunningControls = false;
 
 struct RunningControlsScope {
@@ -635,6 +638,36 @@ void Gateway::runControls() {
     }
 }
 
+void Gateway::onLimitTimer(void* gw) {
+    auto* self = static_cast<Gateway*>(gw);
+    self->runLimits();
+    self->runControls();  // any whose timer fired nested in the hangup (see runControls)
+}
+
+void Gateway::scheduleLimits() {
+    const pj_status_t st = pjsua_schedule_timer2(&Gateway::onLimitTimer, this, kLimitCheckMs);
+    if (st != PJ_SUCCESS)
+        fprintf(stderr, "[gw] WARNING: could not schedule the call limits (status=%d): they are "
+                        "off until a restart\n", st);
+}
+
+void Gateway::runLimits() {
+    // SIP worker. The same rules as a brain control (see runControls): one at a time under
+    // controlRunMtx_, so that closeControls waits it out, and none after that.
+    if (!tlRunningControls) {
+        RunningControlsScope nested;
+        std::lock_guard<std::mutex> running(controlRunMtx_);
+        {
+            std::lock_guard<std::mutex> lk(controlMtx_);
+            if (controlsClosed_) return;
+        }
+        // A reference of our own holds the call through the DISCONNECTED callback that pjsua
+        // runs inside the hangup.
+        if (std::shared_ptr<TeaportCall> c = activeCall()) c->checkLimits();
+    }
+    scheduleLimits();
+}
+
 void Gateway::closeControls() {
     std::deque<Control> dropped;
     {
@@ -781,6 +814,10 @@ int Gateway::run() {
             onWatchdogTimer(this);
             fprintf(stderr, "[gw] systemd watchdog: every %u ms, from the SIP worker\n", watchdogMs_);
         }
+        if (cfg_.ringTimeout || cfg_.mediaTimeout || cfg_.maxCallTime) scheduleLimits();
+        fprintf(stderr, "[gw] call limits (0: none): ring_timeout=%d media_timeout=%d "
+                        "max_call_time=%d\n",
+                cfg_.ringTimeout, cfg_.mediaTimeout, cfg_.maxCallTime);
         // The socket is bound and listening and the accept thread is running, so a
         // brain that connects from here on is served. That is what the brain unit's
         // After= needs to mean under Type=notify. Registration is deliberately NOT

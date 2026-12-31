@@ -127,6 +127,9 @@ jobs:
       - name: Ring before answer, one call at a time
         run: python3 test/ring_before_answer.py -b build/teaport-sip
 
+      - name: No call holds the line for good
+        run: python3 test/call_limits.py -b build/teaport-sip
+
       - name: Transfers, subscriptions and messages are refused
         run: python3 test/transfer_refused.py -b build/teaport-sip
 

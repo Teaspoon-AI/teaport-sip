@@ -41,6 +41,27 @@ only the gateway and the brain can enter, such as a systemd `RuntimeDirectory`. 
 the gateway replaces a stale socket, but refuses to start if the path is a live one or
 anything that is not a socket.
 
+## Call limits
+
+There is one line, so a call that nobody ends would keep every other caller out. Three
+limits end it, in seconds, each switched off with 0:
+
+| key | default | ends |
+|---|---|---|
+| `ring_timeout` | 180 | a call the brain has not answered by then: refused `480` |
+| `media_timeout` | 60 | an answered call that has sent no RTP and no RTCP for this long, or never did |
+| `max_call_time` | 7200 | any call this long after its answer |
+
+A caller who is merely silent is safe from `media_timeout`: phones that stop sending audio in
+silence still send comfort noise, or RTCP reports about every 5 s. So do not set it under 15.
+A call that the caller has put on hold is exempt, and only `max_call_time` bounds it.
+The brain sees an ordinary `disconnected`; the log says which limit it was, such as
+`[call] <id> hung up: no RTP or RTCP from the caller for 60 s (media_timeout)`. The limits
+are checked once a second.
+
+A caller who never ACKs the answer is sent a BYE after 32 s, whatever these say. If that is
+not answered either, the line is free after 64 s, or at `media_timeout` if that comes first.
+
 ## Echo cancellation
 
 `aec` (on by default) takes the bot's own voice out of the caller's audio before the brain

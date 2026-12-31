@@ -192,6 +192,10 @@ itself, whatever the state of the line. It takes no subscriptions or messages ei
 SUBSCRIBE, NOTIFY and MESSAGE gets `403`. The brain hears nothing of them, and the call in
 progress is untouched.
 
+The gateway ends a call by itself when it rings, stays without media, or lasts longer than
+the config allows ([call limits](CONFIGURATION.md#call-limits)). The brain gets the same
+`disconnected` as when the caller hangs up.
+
 One call at a time: an INVITE that arrives while a call is ringing or up is
 answered `486 Busy Here` by the gateway itself, and the brain hears nothing of it
 (no `call.incoming`). The call in progress is untouched.
@@ -219,8 +223,9 @@ brain: it heard `disconnected` when the hangup was issued, as always.
 With `auto_answer=false`, the gateway answers the INVITE with `180 Ringing` at
 once (the caller hears ringback; the call goes to `early`), and the brain sends
 `call.answer` when it is ready, between `call.incoming` and `confirmed` -- or
-never: a call the brain does not answer rings until the caller gives up (or the
-far end times it out), and ends with `disconnected` like any other.
+never: a call the brain does not answer rings until the caller gives up, the
+far end times it out or the gateway refuses it (`ring_timeout`, 3 minutes unless
+set), and ends with `disconnected` like any other.
 
 ```
 gateway → call.incoming {call_id, from, to}
