@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""What docs/PROTOCOL.md promises an agent, checked over the brain socket against real calls.
+
+  controls   call.answer/call.hangup without a proper call_id never touch the call that is up,
+             and every message that is not acted on gets an `error`
+  parties    a caller with huge or odd names still makes one JSON message of at most 2048 bytes
+  playout    audio in pieces of any size, sent faster than it plays, or before the call's media
+             is up, is all heard; audio.mark tells when; audio.clear stops it at once; on hold
+             it waits
+  streams    audio for a call that has ended is not heard by the next caller
+  stall      a brain that stops reading misses audio, not events; one that lets even those
+             pile up is disconnected, and told of the call in progress when it reconnects
+
+    agent_protocol.py [-b BINARY] [-p PORT]      ports PORT..PORT+4, not 5060. About 15 s.
+"""
+import argparse
+import json
+import os
+import shutil
+import socket
+import struct
+import sys
+import tempfile
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from brain_control_race import Checks, Gateway  # noqa: E402
+from media_changes import AUDIO, Caller, sdp  # noqa: E402
+from ring_before_answer import status  # noqa: E402
+
+CONTROL, AUDIO_IN, AUDIO_OUT = 0x01, 0x20, 0x21
+LOUD = (struct.pack("<h", 8000) * 16 + struct.pack("<h", -8000) * 16) * 5  # 10 ms at 500 Hz
+
+
+class Agent:
+    def __init__(self, gw):
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.s.connect(gw.sock)
+        self.events, self.audio, self.longest = [], 0, 0
+
+    def control(self, **msg):
+        self.raw(json.dumps(msg))
+
+    def raw(self, text):
+        self.s.send(bytes([CONTROL]) + text.encode())
+
+    def play(self, stream, pcm):
+        self.s.send(struct.pack("<BI", AUDIO_OUT, stream) + pcm)
+
+    def wait(self, pred, timeout=5):
+        """The first event, old or new, that satisfies pred."""
+        seen, end = 0, time.monotonic() + timeout
+        while True:
+            for e in self.events[seen:]:
+                if pred(e):
+                    return e
+            seen = len(self.events)
+            self.s.settimeout(max(0.001, end - time.monotonic()))
+            try:
+                d = self.s.recv(65536)
+            except socket.timeout:
+                return None
+            except OSError:
+                d = b""
+            if not d:
+                return None
+            if d[0] == CONTROL:
+                self.longest = max(self.longest, len(d))
+                self.events.append(json.loads(d[1:]))
+            else:
+                self.audio += 1
+
+    def error(self, code, timeout=2):
+        """Waits for the next error; True if it has this code."""
+        e = self.wait(lambda m: m["type"] == "error" and not m.get("seen"), timeout)
+        if e:
+            e["seen"] = True
+        return bool(e) and e["code"] == code
+
+    def incoming(self, call_id):
+        return self.wait(lambda m: m["type"] == "call.incoming" and m["call_id"] == call_id)
+
+    def state(self, call_id, state, timeout=5):
+        return self.wait(lambda m: m["type"] == "call.state" and m["call_id"] == call_id
+                         and m["state"] == state, timeout)
+
+    def mark(self, name, timeout):
+        return self.wait(lambda m: m["type"] == "audio.mark" and m["name"] == name, timeout)
+
+
+class Phone(Caller):
+    """A caller that counts the 20 ms packets of sound it hears."""
+
+    def __init__(self, target):
+        super().__init__(target)
+        self.rtp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.rtp.bind(("127.0.0.1", 0))
+        self.loud, self.last = 0, 0.0
+        threading.Thread(target=self._hear, daemon=True).start()
+
+    def _hear(self):
+        while True:
+            d = self.rtp.recv(2048)
+            if len(set(d[12:])) > 1:
+                self.loud += 1
+                self.last = time.monotonic()
+
+    def dial(self):
+        """INVITE; the final answer comes later (pick_up)."""
+        body = sdp([AUDIO], self.rtp.getsockname()[1])
+        self.send(self.head("INVITE", 1) + "Content-Type: application/sdp\r\n"
+                  f"Content-Length: {len(body)}\r\n\r\n{body}")
+
+    def pick_up(self):
+        r = self.until(lambda m: (status(m) or 0) >= 200, 5, [])
+        if status(r) == 200:
+            self.ok = r
+            self.ack(r[1]["to"][0], r)
+        return status(r)
+
+
+def up(gw, agent, check, label):
+    """A call that the agent has answered: the phone and its stream."""
+    p = Phone(gw.target)
+    p.dial()
+    e = agent.incoming(p.call_id)
+    if not check(f"{label}: call.incoming has a stream", e and e["stream"] > 0, e):
+        return None, 0
+    agent.control(type="call.answer", call_id=p.call_id)
+    ok = p.pick_up() == 200 and agent.state(p.call_id, "confirmed")
+    check(f"{label}: the call is up", ok)
+    return (p if ok else None), e["stream"]
+
+
+def controls(gw, check):
+    agent = Agent(gw)
+    e = agent.wait(lambda m: m["type"] == "hello")
+    check("controls: hello, protocol 1", e and e["proto"] == 1, e)
+    p, stream = up(gw, agent, check, "controls")
+    if not p:
+        return
+    for text in ('{"type":"call.hangup","call_id":null}', '{"type":"call.hangup","call_id":12}',
+                 '{"type":"call.hangup","call_id":""}', '{"type":"call.hangup"}',
+                 '{"type":"call.hangup","callid":"x"}', '{"type":"call.hangup","call_id":"x',
+                 '{"type":"call.hangup","call_id":"x"', "[]", "null",
+                 '{"type":"audio.clear"}', '{"type":"audio.mark","call_id":"%s"}' % p.call_id):
+        agent.raw(text)
+        check(f"controls: {text[:45]}: bad_message", agent.error("bad_message"))
+    for code, msg in (("no_such_call", {"type": "call.hangup", "call_id": "another"}),
+                      ("no_such_call", {"type": "audio.clear", "call_id": "another"}),
+                      ("unknown_type", {"type": "call.transfer", "call_id": p.call_id}),
+                      ("wrong_proto", {"type": "hello", "proto": 0})):
+        agent.control(**msg)
+        check(f"controls: {msg['type']}: {code}", agent.error(code))
+    for code, frame in (("bad_audio", struct.pack("<BI", AUDIO_OUT, stream) + b"odd"),
+                        ("bad_audio", bytes([AUDIO_OUT, 1])),
+                        ("wrong_stream", struct.pack("<BI", AUDIO_OUT, stream + 1) + LOUD),
+                        ("wrong_stream", struct.pack("<BI", AUDIO_OUT, 0) + LOUD),
+                        ("too_long", bytes(65537)),
+                        ("unknown_frame", b"\x11" + LOUD)):
+        agent.s.send(frame)
+        check(f"controls: a frame of {len(frame)} bytes, type 0x{frame[0]:02x}: {code}",
+              agent.error(code))
+    for _ in range(50):
+        agent.play(0, LOUD)
+    check("controls: ...wrong_stream once per stream", not agent.error("wrong_stream", 0.3))
+    agent.control(type="call.answer", call_id=p.call_id)
+    check("controls: answering again is not an error", agent.wait(
+        lambda m: m["type"] == "error" and not m.get("seen"), 0.5) is None)
+    check("controls: the call is still up", not agent.state(p.call_id, "disconnected", 0.1))
+    agent.control(type="call.hangup", call_id=p.call_id)
+    check("controls: a proper call.hangup ends it",
+          p.until(lambda m: m[0].startswith("BYE"), 5, []) is not None)
+
+
+def parties(gw, check):
+    agent = Agent(gw)
+    for name, text in (("control characters", "\x01" * 200), ("a long name", "\u00eb" * 700),
+                       ("backslashes", "\\\\" * 400)):
+        p = Phone(gw.target)
+        send = p.send
+        p.send = lambda t, send=send, text=text: send(
+            t.replace("From: <", f'From: "{text}" <').replace("To: <", f'To: "{text}" <'))
+        p.dial()
+        e = agent.incoming(p.call_id)
+        check(f"parties: {name}: one message of at most 2048 bytes",
+              e is not None and agent.longest <= 2048, agent.longest)
+        check(f"parties: {name}: the caller's address is there", e and "<sip:" in e["from"], e)
+        p.cancel()
+        agent.state(p.call_id, "disconnected")
+        time.sleep(0.2)
+
+
+def playout(gw, check):
+    agent = Agent(gw)
+    p = Phone(gw.target)
+    p.dial()
+    e = agent.incoming(p.call_id)
+    if not check("playout: call.incoming", e is not None):
+        return
+    stream, cid = e["stream"], p.call_id
+    # A greeting on the heels of the answer
+    agent.control(type="call.answer", call_id=cid)
+    for _ in range(40):
+        agent.play(stream, LOUD)
+    agent.control(type="audio.mark", call_id=cid, name="greeting")
+    if not check("playout: the call is up", p.pick_up() == 200):
+        return
+    m = agent.mark("greeting", 3)
+    time.sleep(0.2)
+    check("playout: a greeting sent right after call.answer is heard whole",
+          m and not m["cleared"] and p.loud >= 19, (m, p.loud))
+    # 3 s at once, in pieces that are not 20 ms
+    for size in (30, 600, 2000, 63998):
+        p.loud, start, pcm = 0, time.monotonic(), LOUD * 150
+        for i in range(0, len(pcm), size):
+            agent.play(stream, pcm[i:i + size])
+        agent.control(type="audio.mark", call_id=cid, name=f"m{size}")
+        m = agent.mark(f"m{size}", 5)
+        took = time.monotonic() - start
+        time.sleep(0.1)
+        check(f"playout: 1.5 s sent at once in {size}-byte pieces: heard whole, then marked",
+              m and not m["cleared"] and 73 <= p.loud <= 78 and 1.3 < took < 1.9,
+              (m, p.loud, round(took, 2)))
+    # Barge-in
+    agent.play(stream, LOUD * 190)
+    agent.play(stream, LOUD * 190)
+    agent.control(type="audio.mark", call_id=cid, name="cut")
+    time.sleep(0.5)
+    t = time.monotonic()
+    agent.control(type="audio.clear", call_id=cid)
+    m = agent.mark("cut", 1)
+    time.sleep(0.5)
+    check("playout: audio.clear stops the sound within 0.1 s and returns the mark",
+          m and m["cleared"] and p.last - t < 0.1, (m, round(p.last - t, 2)))
+    # Hold: the audio waits, in mid-speech, and so does its mark
+    for way in ("sendonly", "inactive"):
+        p.loud = 0
+        agent.play(stream, LOUD * 150)
+        agent.control(type="audio.mark", call_id=cid, name=way)
+        time.sleep(0.4)
+        port = p.rtp.getsockname()[1]
+        check(f"playout: {way}: on hold", status(p.reinvite(sdp([AUDIO], port, 2, way))) == 200)
+        time.sleep(0.2)
+        held = p.loud
+        early = agent.mark(way, 1.8)
+        check(f"playout: {way}: nothing is played on hold, and the mark waits",
+              early is None and p.loud == held, (early, held, p.loud))
+        check(f"playout: {way}: resumed", status(p.reinvite(sdp([AUDIO], port, 3))) == 200)
+        m = agent.mark(way, 3)
+        time.sleep(0.1)
+        check(f"playout: {way}: then the rest is heard, and marked",
+              m and not m["cleared"] and 70 <= p.loud <= 78, (m, p.loud))
+    # More than a minute
+    for _ in range(35):
+        agent.play(stream, bytes(64000))
+    check("playout: over 60 s waiting: audio_full, once",
+          agent.error("audio_full") and not agent.error("audio_full", 0.3))
+    check("playout: the call ends on its BYE", p.hang_up() == 200)
+
+
+def streams(gw, check):
+    agent = Agent(gw)
+    a, old = up(gw, agent, check, "streams: A")
+    if not a or not check("streams: A hangs up", a.hang_up() == 200):
+        return
+    agent.state(a.call_id, "disconnected")
+    agent.play(old, LOUD)
+    check("streams: audio for a call that has ended: wrong_stream", agent.error("wrong_stream"))
+    b, new = up(gw, agent, check, "streams: B")
+    if not b:
+        return
+    check("streams: B has another stream", new != old, (old, new))
+    for _ in range(50):
+        agent.play(old, LOUD * 2)
+    time.sleep(0.5)
+    check("streams: B hears nothing meant for A", b.loud == 0, b.loud)
+    agent.play(new, LOUD * 20)
+    time.sleep(0.5)
+    check("streams: B hears what is meant for B", b.loud >= 9, b.loud)
+    b.hang_up()
+
+
+def stall(gw, check):
+    agent = Agent(gw)
+    a, _ = up(gw, agent, check, "stall: A")
+    if not a:
+        return
+    before = agent.audio
+    time.sleep(6)  # reads nothing
+    a.hang_up()
+    b = Phone(gw.target)
+    b.dial()
+    time.sleep(0.5)
+    check("stall: after 6 s without reading, A's end and B are not lost",
+          agent.state(a.call_id, "disconnected") and agent.incoming(b.call_id))
+    first = agent.incoming(b.call_id)
+    check("stall: audio was dropped instead", agent.audio - before < 150, agent.audio - before)
+    try:  # every one of these is answered with an error, which nobody reads
+        for _ in range(5000):
+            agent.raw("{}")
+        cut = False
+    except OSError:
+        cut = True
+    check("stall: a brain that lets events pile up is disconnected",
+          cut and gw.wait_log("the brain has missed an event", 2))
+    agent.s.close()
+    agent = Agent(gw)
+    e = agent.incoming(b.call_id)
+    check("stall: ...and told of B when it reconnects, with the same stream",
+          e and first and e.get("replay") and e["stream"] == first["stream"], (first, e))
+    b.cancel()
+
+
+ROUNDS = (controls, parties, playout, streams, stall)
+
+
+def run_round(args, work, check, i, body):
+    name = body.__name__
+    gw = Gateway(args.binary, work, name, args.port + i, {}, conf_extra="aec = false\n")
+    try:
+        body(gw, check)
+        check(f"{name}: the gateway is still up", gw.alive())
+    except Exception as e:  # the other rounds go on
+        check(f"{name}: no exception", False, repr(e))
+    finally:
+        rc, san = gw.stop()
+        check(f"{name}: exit 0 on SIGTERM, no sanitizer report", rc == 0 and not san, (rc, san))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("-b", "--binary", default="build/teaport-sip")
+    ap.add_argument("-p", "--port", type=int, default=5140)
+    args = ap.parse_args()
+    if args.port <= 5060 < args.port + len(ROUNDS):
+        sys.exit("refusing port 5060 (the production SIP port)")
+    work = tempfile.mkdtemp(prefix="agent-")
+    check = Checks()
+    threads = [threading.Thread(target=run_round, args=(args, work, check, i, r))
+               for i, r in enumerate(ROUNDS)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if check.fails:
+        print(f"RESULT: FAIL ({len(check.fails)})  logs in {work}")
+        sys.exit(1)
+    shutil.rmtree(work, ignore_errors=True)
+    print("RESULT: PASS")
+
+
+if __name__ == "__main__":
+    main()

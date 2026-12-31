@@ -1,0 +1,19 @@
+# Build output
+/build*/
+
+# Real (secret-bearing) gateway config — only the .sample is tracked.
+/teaport-sip.conf
+
+# Test / capture artifacts
+*.wav
+*.pcap
+*.log
+!docker/**
+
+# Editor / OS cruft
+__pycache__/
+*.o
+*.swp
+.DS_Store
+compile_commands.json
+/dist/

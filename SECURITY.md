@@ -1,0 +1,20 @@
+# Security
+
+teaport-sip listens on a port that strangers can reach, so reports are taken seriously.
+
+**Please do not open a public issue.** Use
+[Report a vulnerability](https://github.com/Teaspoon-AI/teaport-sip/security/advisories/new).
+Tell us the version, the config with secrets removed, and what to send to reproduce it.
+Fixes are made to the latest release.
+
+In scope, for example: crashing the gateway or exhausting its memory from the network,
+obtaining the trunk credentials or their digest, making it place a call, or reaching the
+brain's socket as another user.
+
+Known limits, not vulnerabilities in themselves:
+
+- SIP and RTP are unencrypted: there is no TLS or SRTP yet.
+- `sip_source_filter = enforce` checks UDP source addresses, which can be forged. It reduces
+  exposure; it is not authentication.
+- The default is `log`, which accepts requests from anyone. See
+  [turning on the allowlist](docs/DEPLOY.md#turning-on-the-source-allowlist).

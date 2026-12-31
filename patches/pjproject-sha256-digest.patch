@@ -1,0 +1,257 @@
+SHA-256 for SIP digest authentication (RFC 8760) in a pjproject built without OpenSSL.
+
+pjproject 2.18 computes digests with OpenSSL, or with its own MD5 and nothing else. This adds
+a SHA-256 beside that MD5, and answers one challenge for each realm in a response, so that a
+registrar offering both gets the one it lists first, and the other only if that fails.
+scripts/build-pjproject.sh applies this. When upgrading pjproject, check that it still
+applies and that test/unit_digest.cpp passes.
+
+Copyright (C) 2026 Teaspoon AI. SPDX-License-Identifier: GPL-2.0-or-later (as pjproject).
+
+diff --git a/pjsip/src/pjsip/sip_auth_client.c b/pjsip/src/pjsip/sip_auth_client.c
+index 246ffac..012514a 100644
+--- a/pjsip/src/pjsip/sip_auth_client.c
++++ b/pjsip/src/pjsip/sip_auth_client.c
+@@ -61,18 +61,51 @@
+ #define HAVE_NO_OPENSSL 1
+ #define MD5_DIGEST_LENGTH (PJSIP_MD5STRLEN / 2)
+ #define SHA256_DIGEST_LENGTH (PJSIP_SHA256STRLEN / 2)
+-/* A macro just to get rid of type mismatch between char and unsigned char */
+-#define MD5_APPEND(pms,buf,len) pj_md5_update(pms, (const pj_uint8_t*)buf, \
+-                                              (unsigned)len)
++/* teaport-sip, December 2026: SHA-256 without OpenSSL, beside pjlib-util's MD5. */
++#include "sip_auth_sha256.h"
++
++typedef struct auth_hash_context
++{
++    pj_bool_t is_sha256;
++    union {
++        pj_md5_context      md5;
++        auth_sha256_context sha256;
++    } u;
++} auth_hash_context;
++
++static void auth_hash_init(auth_hash_context *c, const char *name)
++{
++    c->is_sha256 = (pj_ansi_strcmp(name, "SHA256") == 0);
++    if (c->is_sha256)
++        auth_sha256_init(&c->u.sha256);
++    else
++        pj_md5_init(&c->u.md5);
++}
++
++static void auth_hash_update(auth_hash_context *c, const void *data, pj_size_t len)
++{
++    if (c->is_sha256)
++        auth_sha256_update(&c->u.sha256, (const pj_uint8_t*)data, len);
++    else
++        pj_md5_update(&c->u.md5, (const pj_uint8_t*)data, (unsigned)len);
++}
++
++static void auth_hash_final(auth_hash_context *c, pj_uint8_t *digest)
++{
++    if (c->is_sha256)
++        auth_sha256_final(&c->u.sha256, digest);
++    else
++        pj_md5_final(&c->u.md5, digest);
++}
++
+ #define EVP_MD char
+-#define EVP_MD_CTX pj_md5_context;
+-#define DEFINE_HASH_CONTEXT pj_md5_context pmc; pj_md5_context* mdctx = &pmc
++#define DEFINE_HASH_CONTEXT auth_hash_context hash_ctx; auth_hash_context* mdctx = &hash_ctx
+ 
+ #define EVP_get_digestbyname(digest_name) (digest_name)
+-#define EVP_MD_CTX_new() &pmc
+-#define EVP_DigestInit_ex(mdctx, md, _unused) (void)md; pj_md5_init(mdctx)
+-#define EVP_DigestUpdate(mdctx, data, len) MD5_APPEND(mdctx, data, len)
+-#define EVP_DigestFinal_ex(mdctx, digest, _unused) pj_md5_final(mdctx, digest)
++#define EVP_MD_CTX_new() &hash_ctx
++#define EVP_DigestInit_ex(mdctx, md, _unused) auth_hash_init(mdctx, md)
++#define EVP_DigestUpdate(mdctx, data, len) auth_hash_update(mdctx, data, len)
++#define EVP_DigestFinal_ex(mdctx, digest, _unused) auth_hash_final(mdctx, digest)
+ #define EVP_MD_CTX_free(mdctx)
+ #endif
+ 
+@@ -537,9 +570,10 @@ PJ_DEF(const pjsip_auth_algorithm *) pjsip_auth_get_algorithm_by_iana_name(
+     }
+ 
+ #ifdef HAVE_NO_OPENSSL
+-    i = PJSIP_AUTH_ALGORITHM_MD5;
+-    if (pj_stricmp(iana_name, &pjsip_auth_algorithms[i].iana_name) == 0) {
+-        return &pjsip_auth_algorithms[i];
++    for (i = PJSIP_AUTH_ALGORITHM_MD5; i <= PJSIP_AUTH_ALGORITHM_SHA256; i++) {
++        if (pj_stricmp(iana_name, &pjsip_auth_algorithms[i].iana_name) == 0) {
++            return &pjsip_auth_algorithms[i];
++        }
+     }
+ #else
+     for (i = PJSIP_AUTH_ALGORITHM_NOT_SET + 1; i < PJSIP_AUTH_ALGORITHM_COUNT; i++) {
+@@ -572,7 +606,8 @@ PJ_DEF(pj_bool_t) pjsip_auth_is_algorithm_supported(
+     }
+ 
+ #ifdef HAVE_NO_OPENSSL
+-    return (algorithm_type == PJSIP_AUTH_ALGORITHM_MD5);
++    return (algorithm_type == PJSIP_AUTH_ALGORITHM_MD5 ||
++            algorithm_type == PJSIP_AUTH_ALGORITHM_SHA256);
+ #else
+     /* For MD5, allow support even if OpenSSL disables it; we'll fallback. */
+     if (algorithm_type == PJSIP_AUTH_ALGORITHM_MD5) {
+@@ -1713,6 +1748,7 @@ PJ_DEF(pj_status_t) pjsip_auth_clt_reinit_req(  pjsip_auth_clt_sess *sess,
+     pjsip_tx_data *tdata;
+     const pjsip_hdr *hdr;
+     unsigned chal_cnt, auth_cnt;
++    const pjsip_www_authenticate_hdr *answered = NULL;
+     pjsip_via_hdr *via;
+     pj_status_t status;
+     pj_status_t last_auth_err;
+@@ -1777,6 +1813,18 @@ PJ_DEF(pj_status_t) pjsip_auth_clt_reinit_req(  pjsip_auth_clt_sess *sess,
+             continue;
+         }
+ 
++        /* teaport-sip, December 2026: the same realm offered with another
++         * algorithm. The first one we support is the registrar's preference
++         * (RFC 8760 section 2.4); a second answer would replace it.
++         */
++        if (answered && answered->type == hchal->type &&
++            pj_stricmp(&answered->challenge.common.realm,
++                       &hchal->challenge.common.realm) == 0)
++        {
++            hdr = hdr->next;
++            continue;
++        }
++
+         /* Find authentication session for this realm, create a new one
+          * if not present.
+          */
+@@ -1826,6 +1874,7 @@ PJ_DEF(pj_status_t) pjsip_auth_clt_reinit_req(  pjsip_auth_clt_sess *sess,
+         pjsip_msg_add_hdr(tdata->msg, (pjsip_hdr*)hauth);
+ 
+         /* Process next header. */
++        answered = hchal;
+         hdr = hdr->next;
+         auth_cnt++;
+     }
+diff --git a/pjsip/src/pjsip/sip_auth_sha256.h b/pjsip/src/pjsip/sip_auth_sha256.h
+new file mode 100644
+index 0000000..0c8bd42
+--- /dev/null
++++ b/pjsip/src/pjsip/sip_auth_sha256.h
+@@ -0,0 +1,117 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later
++ *
++ * SHA-256 (FIPS 180-4) for SIP digest authentication (RFC 8760) in a build without OpenSSL.
++ * Not part of the original pjproject: added by teaport-sip, December 2026.
++ * Copyright (C) 2026 Teaspoon AI
++ *
++ * Included by sip_auth_client.c only.
++ */
++#ifndef __PJSIP_AUTH_SHA256_H__
++#define __PJSIP_AUTH_SHA256_H__
++
++#include <pj/string.h>
++#include <pj/types.h>
++
++typedef struct auth_sha256_context
++{
++    pj_uint32_t state[8];
++    pj_uint64_t len;            /* bytes so far */
++    pj_uint8_t  buf[64];        /* the incomplete block: len % 64 bytes */
++} auth_sha256_context;
++
++static void auth_sha256_block(pj_uint32_t state[8], const pj_uint8_t *p)
++{
++    static const pj_uint32_t K[64] = {
++        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
++        0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
++        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
++        0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
++        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
++        0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
++        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
++        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
++        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
++        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
++        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
++        0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
++        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
++        0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
++        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
++        0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
++    };
++    pj_uint32_t w[64], s[8];
++    unsigned i;
++
++#define ROTR(x,n)   (((x) >> (n)) | ((x) << (32 - (n))))
++    for (i = 0; i < 16; ++i, p += 4) {
++        w[i] = ((pj_uint32_t)p[0] << 24) | ((pj_uint32_t)p[1] << 16) |
++               ((pj_uint32_t)p[2] << 8) | p[3];
++    }
++    for (; i < 64; ++i) {
++        pj_uint32_t a = w[i-15], b = w[i-2];
++        w[i] = w[i-16] + (ROTR(a,7) ^ ROTR(a,18) ^ (a >> 3)) +
++               w[i-7] + (ROTR(b,17) ^ ROTR(b,19) ^ (b >> 10));
++    }
++
++    pj_memcpy(s, state, sizeof(s));
++    for (i = 0; i < 64; ++i) {
++        pj_uint32_t t1 = s[7] + (ROTR(s[4],6) ^ ROTR(s[4],11) ^ ROTR(s[4],25)) +
++                         ((s[4] & s[5]) ^ (~s[4] & s[6])) + K[i] + w[i];
++        pj_uint32_t t2 = (ROTR(s[0],2) ^ ROTR(s[0],13) ^ ROTR(s[0],22)) +
++                         ((s[0] & s[1]) ^ (s[0] & s[2]) ^ (s[1] & s[2]));
++        s[7] = s[6]; s[6] = s[5]; s[5] = s[4]; s[4] = s[3] + t1;
++        s[3] = s[2]; s[2] = s[1]; s[1] = s[0]; s[0] = t1 + t2;
++    }
++    for (i = 0; i < 8; ++i)
++        state[i] += s[i];
++#undef ROTR
++}
++
++static void auth_sha256_init(auth_sha256_context *c)
++{
++    static const pj_uint32_t H[8] = {
++        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
++        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
++    };
++    pj_memcpy(c->state, H, sizeof(H));
++    c->len = 0;
++}
++
++static void auth_sha256_update(auth_sha256_context *c, const pj_uint8_t *data,
++                               pj_size_t size)
++{
++    unsigned used = (unsigned)(c->len % 64);
++
++    c->len += size;
++    while (size) {
++        unsigned n = 64 - used;
++        if (n > size)
++            n = (unsigned)size;
++        pj_memcpy(c->buf + used, data, n);
++        data += n;
++        size -= n;
++        used += n;
++        if (used == 64) {
++            auth_sha256_block(c->state, c->buf);
++            used = 0;
++        }
++    }
++}
++
++static void auth_sha256_final(auth_sha256_context *c, pj_uint8_t digest[32])
++{
++    static const pj_uint8_t pad[64] = { 0x80 };
++    pj_uint64_t bits = c->len * 8;
++    unsigned used = (unsigned)(c->len % 64);
++    pj_uint8_t size[8];
++    unsigned i;
++
++    for (i = 0; i < 8; ++i)
++        size[i] = (pj_uint8_t)(bits >> (56 - 8 * i));
++    auth_sha256_update(c, pad, (used < 56 ? 56 : 120) - used);
++    auth_sha256_update(c, size, 8);
++    for (i = 0; i < 32; ++i)
++        digest[i] = (pj_uint8_t)(c->state[i / 4] >> (24 - 8 * (i % 4)));
++}
++
++#endif  /* __PJSIP_AUTH_SHA256_H__ */

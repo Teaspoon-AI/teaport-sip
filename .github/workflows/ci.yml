@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Every PR and every push to main: lint, then the whole test suite (docs/TESTING.md) twice.
+#
+#   release  the shipping flags.
+#   asan     pjproject and the gateway under AddressSanitizer. A use-after-free crashes a
+#            release build only when the freed memory happens to be unmapped, so that build
+#            can survive hundreds of calls with the bug; this one stops at the first bad read.
+#
+# pjproject is built by scripts/build-pjproject.sh and cached on the hash of the script and patches.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: shellcheck -x -S warning scripts/*.sh test/*.sh docker/asterisk/*.sh
+      - run: pipx run ruff==0.15.12 check test examples
+
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Release build
+            variant: release
+            pj_suffix: ""
+            pj_cflags: ""
+            pj_ldflags: ""
+            gw_cxxflags: ""
+            gw_ldflags: ""
+            calls: 250
+          - name: AddressSanitizer build
+            variant: asan
+            pj_suffix: "-asan"
+            pj_cflags: "-O1 -g -fno-omit-frame-pointer -fsanitize=address"
+            pj_ldflags: "-fsanitize=address"
+            gw_cxxflags: "-g -fno-omit-frame-pointer -fsanitize=address"
+            gw_ldflags: "-fsanitize=address"
+            calls: 300
+    env:
+      PJ_PREFIX_REL: opt/pjproject-2.18${{ matrix.pj_suffix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0   # git describe for the version stamp
+
+      # The cache holds the pjproject install, not the system -dev packages the
+      # static link needs, so those are installed on every run.
+      - name: System packages
+        run: sudo apt-get update -q && sudo apt-get install -y -q libopus-dev uuid-dev
+
+      - name: Restore pjproject
+        id: pj
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/opt/pjproject-2.18${{ matrix.pj_suffix }}
+          key: pjproject-2.18${{ matrix.pj_suffix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-pjproject.sh', 'patches/*') }}
+
+      - name: Build pjproject (scripts/build-pjproject.sh)
+        if: steps.pj.outputs.cache-hit != 'true'
+        env:
+          EXTRA_CFLAGS: ${{ matrix.pj_cflags }}
+          EXTRA_LDFLAGS: ${{ matrix.pj_ldflags }}
+        run: |
+          JOBS=4 PREFIX="$HOME/$PJ_PREFIX_REL" SRC_DIR="$HOME/src/pjproject${{ matrix.pj_suffix }}" \
+            bash scripts/build-pjproject.sh
+
+      - name: Build gateway
+        run: |
+          PKG_CONFIG_PATH="$HOME/$PJ_PREFIX_REL/lib/pkgconfig" cmake -S . -B build \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
+            -DCMAKE_CXX_FLAGS="${{ matrix.gw_cxxflags }}" \
+            -DCMAKE_EXE_LINKER_FLAGS="${{ matrix.gw_ldflags }}"
+          cmake --build build -j4
+          ./build/teaport-sip --version
+
+      # Without libwebrtc the gateway still builds, and every call falls back to
+      # the weak default suppressor (the stress below fails that too).
+      - name: WebRTC canceller is linked
+        run: |
+          n=$(nm build/teaport-sip | grep -c WebRtcAec || true)
+          echo "WebRtcAec symbols: $n"
+          [ "$n" -gt 0 ]
+
+      - name: Nothing that a binary cannot ship with
+        run: |
+          ! ldd build/teaport-sip | grep -iE 'ssl|crypto|gnutls'
+
+      - name: Unit tests
+        run: ./build/unit-json && ./build/unit-playout && ./build/unit-digest
+
+      - name: Command line, config and brain socket
+        run: bash test/run_cli_args.sh -b build/teaport-sip
+
+      # Short holds: the race needs many teardowns, not long calls. 0.2 s is still enough for
+      # the echo loop to return audio on a slow runner.
+      - name: Teardown stress, the caller hangs up
+        run: bash test/run_teardown_stress.sh -n ${{ matrix.calls }} -m caller -p 5070 -- --min-hold 0.2 --max-hold 0.6
+
+      - name: Teardown stress, both ends, next call right behind the last
+        run: bash test/run_teardown_stress.sh -n ${{ matrix.calls }} -m mixed -p 5070 -- --min-hold 0.2 --max-hold 0.6 --max-gap 0.002
+
+      - name: INVITEs during shutdown
+        run: python3 test/shutdown_invites.py -b build/teaport-sip -n 30
+
+      - name: Registrar failover and REGISTER-rate ceilings
+        run: python3 test/registrar_failover.py -b build/teaport-sip
+
+      - name: What systemd is told
+        run: python3 test/systemd_notify.py -b build/teaport-sip
+
+      - name: Ring before answer, one call at a time
+        run: python3 test/ring_before_answer.py -b build/teaport-sip
+
+      - name: Transfers, subscriptions and messages are refused
+        run: python3 test/transfer_refused.py -b build/teaport-sip
+
+      - name: SIP only from the trunk's addresses
+        run: python3 test/source_allowlist.py -b build/teaport-sip
+
+      - name: The trunk credentials go only to the trunk
+        run: python3 test/bye_auth.py -b build/teaport-sip
+
+      - name: Brain controls against calls being torn down
+        run: python3 test/brain_control_race.py -b build/teaport-sip
+
+      - name: A finished call leaves its reused slot alone
+        run: python3 test/slot_reuse.py -b build/teaport-sip
+
+      - name: A brain control never reaches a newer call in its slot
+        run: python3 test/control_slot_reuse.py -b build/teaport-sip
+
+      - name: INVITE floods are refused
+        run: python3 test/invite_flood.py -b build/teaport-sip
+
+      - name: Media changes, hold and hostile offers
+        run: python3 test/media_changes.py -b build/teaport-sip
+
+      - name: The protocol, as an agent sees it
+        run: python3 test/agent_protocol.py -b build/teaport-sip
+
+      - name: Fuzz SDP, SIP headers, RTP and RTCP
+        run: python3 test/fuzz.py -b build/teaport-sip -s ${{ github.run_number }} -t 40
+
+      # Against a real pjsua. Release only: they are timed around live calls.
+      - name: Direct call, and brain reconnect
+        if: matrix.variant == 'release'
+        run: |
+          sudo apt-get install -y -q python3-numpy
+          export PJSUA="$HOME/$PJ_PREFIX_REL/bin/pjsua"
+          bash test/run_direct_call.sh
+          bash test/run_reconnect.sh
+
+      # Not published: this checks that a release could be made, and rebuilt from its source.
+      - name: Package
+        if: matrix.variant == 'release'
+        run: |
+          git tag -f v0.0.0-ci
+          cmake --build build -j4
+          PREFIX="$HOME/$PJ_PREFIX_REL" bash scripts/package-release.sh
+          mkdir rebuild && tar -xzf dist/*-source.tar.gz -C rebuild --strip-components=1
+          cd rebuild
+          JOBS=4 PREFIX="$PWD/pj" SRC_DIR="$PWD/pjproject" bash scripts/build-pjproject.sh
+          PKG_CONFIG_PATH="$PWD/pj/lib/pkgconfig" cmake -S . -B build
+          cmake --build build -j4
+          ./build/teaport-sip --version

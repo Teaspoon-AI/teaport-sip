@@ -1,0 +1,117 @@
+# teaport-sip configuration (sample). Copy to teaport-sip.conf and edit.
+# Format: key = value. '#' starts a comment. Keys are flat (no sections).
+#
+# SECRETS: never commit a real teaport-sip.conf. It is .gitignored.
+
+# --- SIP transport ---
+# 127.0.0.1 takes calls from this machine only. To register with a provider, or take calls
+# from the network, set 0.0.0.0 -- and read "Source allowlist" below first.
+bind_addr = 127.0.0.1
+sip_port  = 5060
+
+# --- Local identity ---
+# Our SIP address: the From, and with registration the address we register.
+id_uri = sip:svc@127.0.0.1
+
+# --- Registration ---
+# Set register = true and your provider's or PBX's registrar and credentials.
+# realm: the digest realm the credentials are for; * = any.
+register       = false
+#registrar_uri = sip:sip.example.com
+#realm         = *
+#username      = CHANGEME
+#password      = CHANGEME
+#reg_timeout   = 300
+
+# --- Registrar DNS and failover ---
+# registrar_uri is resolved per RFC 3263: DNS SRV (_sip._udp.<host>) first, then
+# A, so a provider that publishes several registrar nodes can be failed over. A
+# host with only A records, a registrar_uri with an explicit port, or an IP
+# address resolve to their A records.
+#
+# nameserver: DNS servers as IPv4 or IPv4:port, repeatable or comma-separated.
+# Unset = the system's, from /etc/resolv.conf (systemd-resolved's 127.0.0.53
+# stub works). "none" (on its own) = no DNS resolver: names resolve A-only
+# through getaddrinfo(), which can never reach the
+# provider's other nodes. If a DNS lookup fails, the name is retried through
+# getaddrinfo() anyway.
+#nameserver = 192.0.2.53, 198.51.100.53:5353
+#
+# reg_failover: a registrar node that answers REGISTER with 408 (timeout), 480,
+# 500, 502, 503 or 504 is held off for its Retry-After (60-3600 s, 300 s without
+# one) and the next resolved address gets the next REGISTER after 1 s (then 2,
+# 4 ... 30 s). With every node held off, the next REGISTER waits for the first
+# hold-off to end, and at least 60, 120, 240, then 300 s. A failed digest auth
+# never moves to another node. Refreshes stay on the node that accepted us.
+# A refusal (403, a wrong password) is retried after 5 minutes to an hour.
+# false = PJSIP's own behaviour: the same node, first retry within 10 s, then
+# every 300 s. For plain PJSIP behaviour, set BOTH
+# reg_failover = false and nameserver = none.
+#reg_failover  = true
+
+# --- Source allowlist ---
+# Which addresses may send the gateway SIP requests. The allowlist is the
+# registrar's addresses (everything registrar_uri resolves to: with DNS, every
+# SRV target, not only the node we registered on; learned as the name resolves,
+# about once a minute, and kept if a lookup fails) plus sip_source_allow. Only
+# a request's packet source address counts, never its Via/From/Contact, and
+# never the port. Responses (to our REGISTERs) are not filtered.
+#
+# sip_source_filter: enforce | log | off (any case; anything else is an error)
+#   enforce  a request from any other address is dropped: no answer, no state;
+#            an accepted request's Via maddr is ignored (answers go to its source).
+#            Not authentication: UDP source addresses can be forged.
+#   log      every request is accepted; each address and method not
+#            on the allowlist gets one "[acl] ... NOT on the allowlist" line
+#            (rate-limited; the rest are summed up once a minute).
+#            The default, and the first step of a rollout (docs/DEPLOY.md):
+#            a trunk may deliver calls from addresses outside its registrar's DNS.
+#   off      no filter and no lines
+#sip_source_filter = log
+#
+# sip_source_allow: more addresses or CIDR networks (IPv4 or IPv6), repeatable
+# or comma-separated: a provider's call-delivery nodes outside its registrar's
+# DNS. No names (nothing here resolves them), no /0, no address bits beyond the
+# prefix. enforce with register = false needs at least one.
+#sip_source_allow = 192.0.2.10, 198.51.100.0/24
+
+# --- The brain's socket ---
+# Whoever connects hears the calls. For a service, use a private directory, such as
+# /run/teaport (systemd RuntimeDirectory=teaport).
+uds_path = /tmp/teaport-sip.sock
+
+# --- Behaviour ---
+# auto_answer=true answers inbound INVITEs with 200 immediately. Set false to
+# have the brain drive answering via a call.answer control message: the INVITE is
+# answered 180 Ringing at once, so the caller hears ringback until the brain
+# answers (or until they give up, if it never does).
+auto_answer   = true
+log_level     = 4
+app_log_level = 4
+
+# --- Echo cancellation (AEC) ---
+# Cancel the bot's own audio (what we play out to the caller) out of the caller
+# signal before handing it to the brain, using pjmedia's WebRTC AEC (pjproject
+# built by scripts/build-pjproject.sh; the gateway logs "[aec] enabled
+# backend=webrtc ..." at call setup). Without it, on a line with an echo path
+# the bot hears itself and interrupts itself. Set aec=false to A/B against no
+# cancellation. aec_tail_ms is the echo tail length in ms.
+aec           = true
+aec_tail_ms   = 256
+# Booleans take true/false, yes/no, on/off or 1/0 in any case. Anything else is an
+# error for register and auto_answer; for the others it means false, with a warning.
+
+# Suppression strength: conservative | moderate | aggressive | default (any
+# case). It decides double-talk: the aggressive end also removes the CALLER's
+# voice while the bot is speaking, so the bot cannot be interrupted. Unset =
+# moderate, pjmedia's default. If callers cannot interrupt the bot, try conservative
+# and compare the two with capture_dir. A value it does not know is warned
+# about at startup and ignored; "[main] aec=..." shows what is in effect.
+#aec_aggressiveness = moderate
+
+# --- Diagnostic capture (off unless set) ---
+# A directory. When set, every call writes the caller audio before and after the
+# echo canceller (<callid>_pre.s16 / _post.s16, raw s16le 16 kHz mono) plus
+# bot-playout marks (<callid>.marks). About 230 MB per hour of calls. Leave it
+# unset in production.
+#capture_dir = /tmp/teaport-sip-capture
