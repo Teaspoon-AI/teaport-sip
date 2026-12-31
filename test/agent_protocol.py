@@ -11,12 +11,15 @@
   streams    audio for a call that has ended is not heard by the next caller
   stall      a brain that stops reading misses audio, not events; one that lets even those
              pile up is disconnected, and told of the call in progress when it reconnects
+  log_lines  a caller whose Call-ID, name and requests hold escapes and text of the gateway's
+             own log: the brain gets the Call-ID as it is, the log one printable word
 
-    agent_protocol.py [-b BINARY] [-p PORT]      ports PORT..PORT+4, not 5060. About 15 s.
+    agent_protocol.py [-b BINARY] [-p PORT]      ports PORT..PORT+5, not 5060. About 15 s.
 """
 import argparse
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -28,7 +31,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from brain_control_race import Checks, Gateway  # noqa: E402
 from media_changes import AUDIO, Caller, sdp  # noqa: E402
-from ring_before_answer import status  # noqa: E402
+from ring_before_answer import h, status  # noqa: E402
 
 CONTROL, AUDIO_IN, AUDIO_OUT = 0x01, 0x20, 0x21
 LOUD = (struct.pack("<h", 8000) * 16 + struct.pack("<h", -8000) * 16) * 5  # 10 ms at 500 Hz
@@ -314,12 +317,72 @@ def stall(gw, check):
     b.cancel()
 
 
-ROUNDS = (controls, parties, playout, streams, stall)
+def log_lines(gw, check):
+    agent = Agent(gw)
+    odd = " state=disconnected (DISCONNECTED) (id=x) \x1b[31m\x01\u00eb'\""
+
+    def phone(name):
+        p = Phone(gw.target)
+        p.call_id = name + odd
+        send = p.send
+        p.send = lambda t: send(t.replace("From: <", 'From: "\x1b[2J name" <'))
+        return p
+
+    p = phone("first")
+    p.dial()
+    e = agent.incoming(p.call_id)
+    if not check("log_lines: the brain gets the Call-ID as the caller sent it", e is not None):
+        return
+    agent.control(type="call.answer", call_id=p.call_id)
+    if not check("log_lines: the call is up", p.pick_up() == 200
+                 and agent.state(p.call_id, "confirmed")):
+        return
+    busy = phone("busy")
+    busy.dial()
+    check("log_lines: a second caller gets 486", busy.pick_up() == 486)
+    p.send(p.head("REFER", 2, to=h(p.ok[1], "to"), branch="refer" + p.ftag)
+           + "Refer-To: <sip:x@127.0.0.1>\r\nContent-Length: 0\r\n\r\n")
+    forged = "[call] forged state=disconnected (DISCONNECTED)"
+    body = f"Signal=\x1b\r\nDuration=100\r\n{forged}\r\n"
+    p.send(p.head("INFO", 3, to=h(p.ok[1], "to"), branch="info" + p.ftag)
+           + f"Content-Type: application/dtmf-relay\r\nContent-Length: {len(body)}\r\n\r\n{body}")
+    check("log_lines: a DTMF digit reaches the brain as sent",
+          agent.wait(lambda m: m["type"] == "dtmf" and m["digit"] == "\x1b") is not None)
+    agent.control(type="call.hangup", call_id="other" + odd)
+    check("log_lines: a control for another call is refused", agent.error("no_such_call"))
+    agent.s.close()
+    check("log_lines: the brain left", gw.wait_log("brain socket closed", 5))
+    agent = Agent(gw)
+    check("log_lines: the next brain is told the same Call-ID",
+          agent.incoming(p.call_id) is not None)
+    agent.control(type="call.hangup", call_id=p.call_id)
+    check("log_lines: the call ends", agent.state(p.call_id, "disconnected") is not None)
+    time.sleep(0.2)
+    with open(gw.logpath, "rb") as f:
+        whole = [ln.decode("latin-1") for ln in f.read().split(b"\n")]
+    bad = [ln for ln in whole if re.search(r"[^\t -~]", ln)]
+    check("log_lines: the whole log is printable ASCII, pjsua's part included", not bad, bad[:3])
+    check("log_lines: a line in a SIP message is marked as part of it",
+          f"| {forged}" in whole and forged not in whole)
+    lines = [ln for ln in whole if ln.startswith("[")]  # the gateway's own
+    for what, start in (("incoming", r"\[call\] incoming from .* \(id=(first[^ ()]*)\)$"),
+                        ("state", r"\[call\] (first[^ ()]*) state=confirmed \(CONFIRMED\)$"),
+                        ("end", r"\[call\] (first[^ ()]*) state=disconnected \([A-Z]+\)$"),
+                        ("DTMF", r"\[call\] (first[^ ()]*) DTMF '.'$"),
+                        ("refusal", r"\[call\] refusing incoming call (busy[^ ()]*) from "),
+                        ("transfer", r"\[xfer\] REFER refused 403, Call-ID (first[^ ()]*) \("),
+                        ("replay", r"\[gw\] brain connected: .* call (first[^ ()]*) \(state=")):
+        n = sum(bool(re.match(start, ln)) for ln in lines)
+        check(f"log_lines: one {what} line, with the Call-ID as one word", n == 1, n)
+
+
+LEVEL_4 = "log_level = 4\napp_log_level = 4\n"  # whole SIP messages in the log
+ROUNDS = (controls, parties, playout, streams, stall, log_lines)
 
 
 def run_round(args, work, check, i, body):
     name = body.__name__
-    gw = Gateway(args.binary, work, name, args.port + i, {}, conf_extra="aec = false\n")
+    gw = Gateway(args.binary, work, name, args.port + i, {}, conf_extra="aec = false\n" + LEVEL_4 * (body is log_lines))
     try:
         body(gw, check)
         check(f"{name}: the gateway is still up", gw.alive())

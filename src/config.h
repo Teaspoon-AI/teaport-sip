@@ -170,8 +170,9 @@ struct Config {
     int         mediaTimeout = 60;    // answered, and no RTP or RTCP for this long: hung up
                                       // (not while on hold; see TeaportCall::checkLimits)
     int         maxCallTime  = 7200;  // from the answer: hung up
-    int         logLevel    = 4;     // PJSUA2 log level 0..6
-    int         appLogLevel = 4;
+    // PJSUA2 log levels, 0..6. From 4 up, the log gets every SIP message whole.
+    int         logLevel    = 3;
+    int         appLogLevel = 3;
 
     // --- Echo cancellation (AEC) ---
     // Run pjmedia's echo canceller on the caller signal: reference = the bot

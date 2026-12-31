@@ -36,10 +36,22 @@ explicit `--defaults`, for testing.
 ## The brain socket
 
 `uds_path` is an `AF_UNIX` socket. Whoever connects to it hears the calls and speaks on them,
-so the gateway removes all access for other users, whatever its umask. Put it in a directory
-only the gateway and the brain can enter, such as a systemd `RuntimeDirectory`. At startup
-the gateway replaces a stale socket, but refuses to start if the path is a live one or
-anything that is not a socket.
+so it is open to the gateway's own user alone (mode 0600), whatever the umask: run the brain
+as that user. Put it in a directory that only this user can enter, such as a systemd
+`RuntimeDirectory`. At startup the gateway replaces a stale socket, but refuses to start if
+the path is a live one or anything that is not a socket.
+
+## The log
+
+Everything goes to stdout and stderr. The gateway's own lines start with a tag such as
+`[call]`. What a caller or a registrar wrote (Call-IDs, addresses, reason texts) is printed in
+them as printable ASCII of a bounded length, with `?` for the rest; the agent gets the
+original. pjsua's entries start with the time, and are printable ASCII too. An entry of
+several lines, such as a SIP message, has `| ` before each line after the first.
+
+`log_level` (how much pjsua writes) and `app_log_level` (how much of that is printed) default
+to 3. **From 4 up, pjsua writes every SIP message whole**: callers' numbers, the digests of the
+trunk login, and any text a caller put in it. Use 4 to look into a problem, then go back.
 
 ## Call limits
 
@@ -87,10 +99,10 @@ gets a level-2 line.
 source addresses can be forged. A request forged from a trunk address passes, as it
 would without the filter, and its answers go to that address, the trunk, not to the
 forger. The one way a forger could have them sent to itself, a top Via `maddr`, is
-closed in `enforce` mode: the `maddr` of an accepted request is cleared before pjsip
+closed in every mode: the `maddr` of an accepted request is cleared before pjsip
 works out where to answer, so every response goes to the packet's source (its
 `rport`, else the sent-by port), and the `[acl]` line says so (`...; its Via maddr is
-ignored: the responses go to the source`). `log` mode leaves `maddr` alone. What a forger can still do blind (start a call whose SDP or Contact names its own
+ignored: the responses go to the source`). What a forger can still do blind (start a call whose SDP or Contact names its own
 address, say) no filter on source addresses can stop.
 
 The allowlist is matched on the packet's source IP (any port), never on anything the
@@ -123,7 +135,7 @@ the mercy of the list.
 |---|---|---|
 | `log` (default) | accepted | one `[acl] <METHOD> from <ip>:<port>: NOT on the allowlist; accepted` line per address and method |
 | `enforce` | dropped, nothing sent | one `[acl] <METHOD> from <ip>:<port>: not on the allowlist; dropped, nothing sent` line per address and method |
-| `off` | accepted | nothing (the requests are not looked at) |
+| `off` | accepted | nothing (only a Via `maddr` is looked at, and cleared) |
 
 In `log` and `enforce` each address and method on the allowlist gets one line too
 (`[acl] INVITE from 192.0.2.10:5060: on the allowlist (registrar: core1.example.net)`).
@@ -142,10 +154,9 @@ now: ...` shows every change as the registrar's addresses are learned. The defau
 `enforce` would drop those without a word: see
 [DEPLOY.md](DEPLOY.md#turning-on-the-source-allowlist) for the way to `enforce`.
 
-The list is kept in every mode, `off` included (the module then only notes where each
-REGISTER goes): the trunk credentials below are decided by it. So `off` still prints the
+The list is kept in every mode, `off` included (from where each REGISTER goes): the trunk credentials below are decided by it. So `off` still prints the
 list's own lines (`[acl] allowlist now: ...` as the registrar's addresses are learned,
-and the A-only `[acl] WARNING`); it never looks at, or logs, a request.
+and the A-only `[acl] WARNING`); it never checks, or logs, a request.
 
 ## Where call audio comes from
 
@@ -192,8 +203,8 @@ password. So the gateway (`src/trunk_auth.h`):
    asked, e.g. after the account is gone at shutdown) has nothing to answer with;
 2. decides every challenge but a REGISTER's (which is pjsua's: the
    registration's credentials, to the registrar): it is answered, from the account, only
-   when the challenged request went to a trunk address (where the answer goes) and its
-   realm is the conf's `realm` (any, with `*`). A trunk address is one on the source
+   when the challenged request went to a trunk address (where the answer goes), the call's
+   INVITE came from one, and the realm is the conf's `realm` (any, with `*`). A trunk address is one on the source
    allowlist above, in every `sip_source_filter` mode. Where the challenge came from is
    logged, not checked: it proves nothing over UDP (someone who received our BYE can send
    its 401 from a trunk address, and that is refused because of where the BYE went), an
@@ -221,13 +232,14 @@ call's dialog, which has no credentials), without a line, and that call ends on 
 side only.
 
 Since `sip_source_allow` now also decides who may receive the trunk digest, list exact
-provider addresses or tight networks there, never a broad cloud range. And the
-destination is the next hop: a caller whose Record-Route names a trunk address gets our
-BYE routed through the trunk with a Request-URI of its choosing, and if the trunk
-challenges it the answer goes to the trunk (which has the password anyway).
+provider addresses or tight networks there, never a broad cloud range. What remains: the
+destination is the next hop. A call that came through the trunk, or whose INVITE was forged
+from its address, can name a Contact of the caller's choosing. If the trunk challenges our
+BYE to it, the answer goes to the trunk (which has the password anyway), and whether it
+travels onward is up to the trunk.
 
 If a trunk challenge is refused, the line names the address to add to `sip_source_allow`
-(the request's destination). See
+(the request's destination, or where the INVITE came from). See
 [DEPLOY.md](DEPLOY.md#checking-the-trunk-credentials).
 
 ## Registrar DNS and failover

@@ -11,11 +11,12 @@
 // would without the filter; the answers go to the forged address (the trunk), not to
 // the forger, with one exception this module closes: a top Via `maddr`, which would send
 // every response to an address the sender chose (pjsip_get_response_addr, sip_util.c,
-// ahead of received/rport). In enforce mode the maddr of an accepted
+// ahead of received/rport). In every mode, off included, the maddr of an accepted
 // request is cleared before any other module sees it, so its responses go to the packet's
 // source (rport, else received and the sent-by port), and the forger never
-// sees the To-tag it would need to go on. Log mode leaves maddr alone (it must change nothing). What a forger can still do blind is beyond any filter on
-// source addresses: start a call whose SDP or Contact points at itself, for one.
+// sees the To-tag it would need to go on. A trunk sends no maddr: it is meant for
+// multicast. What a forger can still do blind is beyond any filter on source addresses:
+// start a call whose SDP or Contact points at itself, for one.
 //
 // The allowlist. Two parts, both matched on the IP address alone (any port):
 //   * the registrar's addresses: everything registrar_uri resolves to, learned when it
@@ -70,11 +71,11 @@
 // Modes (sip_source_filter): enforce drops; log accepts everything as before and logs
 // each (address, method) not on the allowlist once, so a rollout can learn the trunk's
 // real addresses from live calls before it enforces; off neither checks nor logs a
-// request. The list itself is kept in every mode, off included: the trunk credentials
-// guard (trunk_auth.h) answers a challenge inside a call only when the
-// challenged request went to an address on it (isTrunk). In off mode the module is
-// registered for onTxRequest alone (where each REGISTER goes), and the list's own lines
-// (allowlist now, the A-only warning) still appear. Each
+// request, and only clears its Via maddr. The list itself is kept in every mode, off
+// included: the trunk credentials guard (trunk_auth.h) answers a challenge inside a call
+// only when the call's INVITE came from, and the challenged request went to, an address on
+// it (isTrunk). In off mode the module still learns where each REGISTER goes (onTxRequest),
+// and the list's own lines (allowlist now, the A-only warning) still appear. Each
 // (address, method, verdict) gets one line, the first time, also for allowed addresses
 // ("INVITE from ...: on the allowlist (registrar ...)"), which is what tells the rollout
 // that real calls match. Lines name the source address:port and the method, never the
@@ -149,7 +150,7 @@ public:
     SourceAllowlist& operator=(const SourceAllowlist&) = delete;
 
     // After libInit, before the SIP transport exists: logs the mode and the allowlist and
-    // registers the module (in off mode for onTxRequest only). False (logged) only when
+    // registers the module. False (logged) only when
     // the module could not be registered in enforce mode; otherwise that is a warning. One
     // per process. `learnedTtlMs`: 0, or a shorter learned-address lifetime (test hook).
     bool install(const Config& cfg, unsigned learnedTtlMs);

@@ -10,6 +10,7 @@
 #include "gateway.h"
 #include "ipc/json_util.h"
 #include "ipc/protocol.h"
+#include "log_text.h"
 #include "rtp_source.h"
 #include "sdnotify.h"
 #include "transfer_refusal.h"
@@ -418,7 +419,7 @@ void TeaportCall::checkLimits() {
     if (!answered_) {
         if (!over(arrivedAt_, cfg.ringTimeout)) return;
         fprintf(stderr, "[call] %s refused (480): not answered within %d s (ring_timeout)\n",
-                callId_.c_str(), cfg.ringTimeout);
+                logWord(callId_).c_str(), cfg.ringTimeout);
         hangupCall(PJSIP_SC_TEMPORARILY_UNAVAILABLE);
         return;
     }
@@ -428,10 +429,10 @@ void TeaportCall::checkLimits() {
     if (cfg.mediaTimeout > 0 && mediaHeard()) heardAt_ = now;
     if (over(answeredAt_, cfg.maxCallTime))
         fprintf(stderr, "[call] %s hung up: it has lasted %d s (max_call_time)\n",
-                callId_.c_str(), cfg.maxCallTime);
+                logWord(callId_).c_str(), cfg.maxCallTime);
     else if (over(heardAt_, cfg.mediaTimeout))
         fprintf(stderr, "[call] %s hung up: no RTP or RTCP from the caller for %d s "
-                        "(media_timeout)\n", callId_.c_str(), cfg.mediaTimeout);
+                        "(media_timeout)\n", logWord(callId_).c_str(), cfg.mediaTimeout);
     else
         return;
     hangupCall();
@@ -453,7 +454,7 @@ void TeaportCall::onCallState(pj::OnCallStateParam& prm) {
     }
     if (callId_.empty()) callId_ = ci.callIdString;
 
-    fprintf(stderr, "[call] %s state=%s (%s)\n", callId_.c_str(),
+    fprintf(stderr, "[call] %s state=%s (%s)\n", logWord(callId_).c_str(),
             invStateName(ci.state), ci.stateText.c_str());
 
     // First, so that the brain's audio for this call is refused once it has been told.
@@ -528,7 +529,7 @@ void TeaportCall::onCallMediaState(pj::OnCallMediaStateParam& prm) {
         return;
     }
     tap_->setSending(sending);
-    fprintf(stderr, "[call] %s media %s (16 kHz)%s\n", callId_.c_str(),
+    fprintf(stderr, "[call] %s media %s (16 kHz)%s\n", logWord(callId_).c_str(),
             first ? "active, tap wired" : "updated, tap rewired",
             sending ? "" : "; on hold, the brain's audio waits");
     if (first) {
@@ -540,7 +541,8 @@ void TeaportCall::onCallMediaState(pj::OnCallMediaStateParam& prm) {
 }
 
 void TeaportCall::onDtmfDigit(pj::OnDtmfDigitParam& prm) {
-    fprintf(stderr, "[call] %s DTMF '%s'\n", callId_.c_str(), prm.digit.c_str());
+    fprintf(stderr, "[call] %s DTMF '%s'\n", logWord(callId_).c_str(),
+            logWord(prm.digit, 8).c_str());
     gw_.sendDtmf(callId_, prm.digit);
 }
 
@@ -630,12 +632,12 @@ void TeaportAccount::onRegState(pj::OnRegStateParam& prm) {
     pj::AccountInfo ai = getInfo();
     fprintf(stderr, "[reg] %s code=%d %s\n",
             ai.regIsActive ? "REGISTERED" : "unregistered", prm.code,
-            prm.reason.c_str());
+            logText(prm.reason).c_str());
     // `systemctl status` shows it: the unit is active whether the line is registered or not.
     if (!gw_.stopping())
         sdNotify((ai.regIsActive ? std::string("STATUS=Registered")
                                  : "STATUS=NOT registered: " + std::to_string(prm.code) +
-                                       " " + prm.reason).c_str());
+                                       " " + logText(prm.reason)).c_str());
     gw_.registrarFailover().onRegState(prm, ai.regIsActive, ai.id);
 }
 
@@ -654,7 +656,8 @@ void TeaportAccount::refuseWhileStopping(int callId) {
     pj_status_t st = pjsua_call_hangup(callId, PJSIP_SC_SERVICE_UNAVAILABLE, &reason, nullptr);
     fprintf(stderr, "[call] refusing incoming call %s from %s: the gateway is shutting "
                     "down (503%s)\n",
-            cid.c_str(), from.c_str(), st == PJ_SUCCESS ? "" : ", but the hangup failed");
+            logWord(cid).c_str(), logText(from, 256).c_str(),
+            st == PJ_SUCCESS ? "" : ", but the hangup failed");
 }
 
 void TeaportAccount::refuseBusy(int callId) {
@@ -668,7 +671,7 @@ void TeaportAccount::refuseBusy(int callId) {
     pj_status_t st = pjsua_call_hangup(callId, PJSIP_SC_BUSY_HERE, &reason, nullptr);
     fprintf(stderr, "[call] refusing incoming call %s: another call is in progress "
                     "(486%s)\n",
-            cid.c_str(), st == PJ_SUCCESS ? "" : ", but the hangup failed");
+            logWord(cid).c_str(), st == PJ_SUCCESS ? "" : ", but the hangup failed");
 }
 
 void TeaportAccount::onAuthChallenge(pj::OnAuthChallengeParam& prm) {
@@ -682,6 +685,8 @@ void TeaportAccount::onIncomingCall(pj::OnIncomingCallParam& iprm) {
     // credentials, and nothing in it may answer a challenge with them (see
     // trunk_auth.h). Nothing has been sent in the dialog but pjsua's 100 Trying.
     gw_.trunkAuth().clearCallCredentials(iprm.callId);
+    gw_.trunkAuth().noteInvite(iprm.callId,
+                                static_cast<const pjsip_rx_data*>(iprm.rdata.pjRxData));
     //
     // The two refusals below are made before pjsua sees the INVITE, by the INVITE screen
     // (invite_screen.h): by the time pjsua calls this, it has given the
@@ -719,7 +724,7 @@ void TeaportAccount::onIncomingCall(pj::OnIncomingCallParam& iprm) {
             fprintf(stderr, "[call] active call %s left pjsua slot %d without a disconnect "
                             "the gateway saw, and another call holds the slot now; "
                             "taking this call\n",
-                    cur->callId().c_str(), cur->getId());
+                    logWord(cur->callId()).c_str(), cur->getId());
     }
     reapFinishedCalls();
     gw_.noteSipThread();  // for runControls' thread check
@@ -740,7 +745,8 @@ void TeaportAccount::onIncomingCall(pj::OnIncomingCallParam& iprm) {
     }
 
     fprintf(stderr, "[call] incoming from %s -> %s (id=%s)\n",
-            ci.remoteUri.c_str(), ci.localUri.c_str(), ci.callIdString.c_str());
+            logText(ci.remoteUri, 256).c_str(), logText(ci.localUri, 256).c_str(),
+            logWord(ci.callIdString).c_str());
 
     // The id first, THEN the active call: the brain-socket thread reads the active
     // call's id (Gateway::callFor), and must never see it half written.

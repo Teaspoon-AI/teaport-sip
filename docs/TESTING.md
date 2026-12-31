@@ -22,7 +22,7 @@ Python 3.8; those marked † also `python3-numpy` and the `pjsua` that
 | `run_asterisk_call.sh` † | The same through a registered extension on Asterisk; needs Docker |
 | `run_reconnect.sh` † | The brain is killed mid-call; the next one is told of the call, and hears no stale audio |
 | `registrar_failover.py` | Where every REGISTER goes, and how many, against stub DNS and registrars. 3.5 min |
-| `agent_protocol.py` | What PROTOCOL.md promises an agent: refused controls, message sizes, playout, marks and clear, streams, a brain that stalls |
+| `agent_protocol.py` | What PROTOCOL.md promises an agent: refused controls, message sizes, playout, marks and clear, streams, a brain that stalls; and that a caller's text cannot forge a log line |
 | `fuzz.py` | Random SDP, SIP headers, RTP and RTCP cannot crash the gateway or keep it from taking a call; `-s SEED -t SECONDS` for longer runs |
 | `media_changes.py` | Offers full of media lines and re-INVITE churn cannot abort the gateway; hold, unhold and a moved RTP port keep the audio |
 | `rtp_source.py` | Call audio comes only from the address in the call's SDP, and ours goes only there, through re-INVITEs too; `rtp_source = any` |
@@ -30,6 +30,8 @@ Python 3.8; those marked † also `python3-numpy` and the `pjsua` that
 | `transfer_refused.py` | REFER, Replaces, SUBSCRIBE, NOTIFY and MESSAGE get one 403 and cost no memory |
 | `source_allowlist.py` | `enforce` sends a stranger nothing and keeps no trace of the request. 2.5 min |
 | `bye_auth.py` | The trunk password's digest goes only to the trunk |
+| `systemd_notify.py` | What systemd is told, and that no SIP message is logged by default |
+| `deploy_idle_check.sh` | `deploy-gateway.sh` never takes a call for an idle line, whatever the journal says |
 | `run_teardown_stress.sh` | Hundreds of calls, each hung up at a random point of the media clock |
 | `shutdown_invites.py` | SIGTERM while calls keep arriving |
 | `brain_control_race.py` | The brain answers or hangs up a call that is ending |

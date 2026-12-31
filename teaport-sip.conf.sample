@@ -86,7 +86,8 @@ register       = false
 #rtp_source = sdp
 
 # --- The brain's socket ---
-# Whoever connects hears the calls. For a service, use a private directory, such as
+# Whoever connects hears the calls, so only the gateway's own user may (mode 0600): run the
+# brain as that user. For a service, use a private directory, such as
 # /run/teaport (systemd RuntimeDirectory=teaport).
 uds_path = /tmp/teaport-sip.sock
 
@@ -105,8 +106,11 @@ auto_answer   = true
 #ring_timeout  = 180
 #media_timeout = 60
 #max_call_time = 7200
-log_level     = 4
-app_log_level = 4
+# pjsua's own log, 0 to 6: how much it writes, and how much of that reaches the journal.
+# From 4 up it writes every SIP message whole: callers' numbers and login digests included.
+# Raise both only to look into a problem, then put them back.
+log_level     = 3
+app_log_level = 3
 
 # --- Echo cancellation (AEC) ---
 # Cancel the bot's own audio (what we play out to the caller) out of the caller

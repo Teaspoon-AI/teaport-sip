@@ -43,6 +43,7 @@
 //      Anything else is answered only if
 //        * the challenged request went to a trunk address (where the answer will go:
 //          the retry is sent to the same place), and
+//        * the call's INVITE came from a trunk address (noteInvite), and
 //        * every digest realm in it is the conf's `realm` (any realm when that is `*`),
 //      where a trunk address is one on the source allowlist (SourceAllowlist::isTrunk: the
 //      registrar's addresses, every SRV target, and sip_source_allow), kept in every
@@ -56,10 +57,19 @@
 //      provider SBC may well answer from another address than the one we sent to. So a
 //      challenge from a non-trunk address to a request that went to the trunk is
 //      answered, and its line says where it came from.
-//      Residual, by design: the destination is the next hop. A caller whose Record-Route
-//      names a trunk address gets our BYE routed through the trunk with a Request-URI of
-//      its choosing; if the trunk challenges it, the answer goes to the trunk (which holds
-//      the password anyway), addressed onward to the caller.
+//      The INVITE's source is the other test, because the destination is only the next
+//      hop. A caller whose Record-Route names a trunk address gets our BYE routed through
+//      the trunk with a Request-URI of its choosing, and a trunk that passes the answer on
+//      as it is would hand it the digest. So a caller who reached us directly gets none.
+//      The source is judged once, when the INVITE comes in, and kept in the call's dialog:
+//      it lives exactly as long as the call, and a pjsua slot used again cannot inherit it.
+//      Residual, by design: a call that the trunk did deliver, or an INVITE forged from a
+//      trunk address (UDP), can still carry a Contact of the caller's own choosing. If the
+//      trunk challenges our BYE to it, the answer goes to the trunk, which knows the
+//      password anyway; whether the header travels onward is up to the trunk. The
+//      Request-URI is not held against the call: a provider's SBC often hands over an
+//      inner Contact that is on no list, and an unanswered challenge would leave the call
+//      up, and billed, on the provider's side.
 //   3. The egress guard: a module at PJSIP_MOD_PRIORITY_TRANSPORT_LAYER + 1 = 9, which
 //      sees every request just before pjsip prints it (mod-msg-print, 8) and pjsua logs it
 //      (7), refuses to send any request but a REGISTER that carries an Authorization or
@@ -80,9 +90,10 @@
 // and that call ends on our side only.
 //
 // What the trunk does. A trunk may challenge a BYE or a refresh it routed to us. Layer 2
-// answers, provided the request went to an address on the allowlist: the registrar's SRV
-// targets are on it; another call-delivery node needs sip_source_allow. A trunk challenge
-// it refuses ends the call on our side only, and says so in an [auth] line.
+// answers, provided the call came from and the request went to addresses on the allowlist:
+// the registrar's SRV targets are on it; another call-delivery node needs sip_source_allow.
+// A trunk challenge it refuses ends the call on our side only, and says so in an [auth]
+// line.
 //
 // Threads. Challenges arrive on the SIP worker (threadCnt = 1), or on main while
 // pjsua_destroy polls. The egress guard runs on whichever thread sends: the SIP worker,
@@ -129,6 +140,10 @@ public:
     // is sent in the call's dialog. False if the dialog could not be found or still has
     // credentials (logged).
     bool clearCallCredentials(int callId);
+
+    // For layer 2. From TeaportAccount::onIncomingCall, with the INVITE: remembers in the
+    // call's dialog where it came from, and whether that is a trunk address.
+    void noteInvite(int callId, const pjsip_rx_data* rdata);
 
     // Layer 2. From TeaportAccount::onAuthChallenge: answers (respond) or refuses (abandon)
     // a challenge to anything but a REGISTER, and leaves a REGISTER's to pjsua. The

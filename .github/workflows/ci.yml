@@ -107,6 +107,9 @@ jobs:
       - name: Command line, config and brain socket
         run: bash test/run_cli_args.sh -b build/teaport-sip
 
+      - name: What the deploy script takes for an idle line
+        run: bash test/deploy_idle_check.sh
+
       # Short holds: the race needs many teardowns, not long calls. 0.2 s is still enough for
       # the echo loop to return audio on a slow runner.
       - name: Teardown stress, the caller hangs up

@@ -12,6 +12,7 @@
 #include <pjsua-lib/pjsua.h>   // pjsua_get_pjsip_endpt, pjsua_schedule_timer2, PJSUA_MAX_CALLS
 
 #include "gateway.h"
+#include "log_text.h"
 
 // The budget in invite_screen.h, against the pjproject this is built with: a pjproject
 // whose I/O queues are smaller, or that frees a closed socket's handle later than the
@@ -45,17 +46,6 @@ const char* const kReasonText[] = {
     "too many media changes in the call (491)",
     "too many requests in the call (503)",
 };
-
-// A Call-ID as the journal may show it: printable ASCII, at most 80 characters. It is
-// whatever the sender put there.
-std::string printable(const pj_str_t& s) {
-    std::string out;
-    for (pj_ssize_t i = 0; i < s.slen && out.size() < 80; ++i) {
-        const char c = s.ptr[i];
-        out += (c >= 0x21 && c <= 0x7e) ? c : '?';
-    }
-    return out.empty() ? std::string("(none)") : out;
-}
 
 }  // namespace
 
@@ -332,7 +322,7 @@ void InviteScreen::refuse(pjsip_rx_data* rdata, Reason why, bool again, bool log
     const pj_status_t st = pjsip_endpt_respond_stateless(pjsua_get_pjsip_endpt(), rdata, code,
                                                          text, nullptr, nullptr);
     if (logIt) {
-        const std::string cid = rdata->msg_info.cid ? printable(rdata->msg_info.cid->id)
+        const std::string cid = rdata->msg_info.cid ? logWord(rdata->msg_info.cid->id)
                                                     : std::string("(none)");
         fprintf(stderr, "[call] refusing %s %s from %s:%d%s: %s%s\n",
                 why == kRequests                                     ? "a request in call"

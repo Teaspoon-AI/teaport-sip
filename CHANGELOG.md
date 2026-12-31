@@ -9,6 +9,21 @@
 - One call can no longer hold the line for good. New limits, in seconds, 0 for none:
   `ring_timeout` (180) refuses a call that is not answered, `media_timeout` (60) hangs up one
   from which no RTP or RTCP arrives, except on hold, and `max_call_time` (7200) any call.
+- `log_level` and `app_log_level` default to 3. From 4 up, whole SIP messages go to the log,
+  with callers' numbers and login digests.
+- Text that a caller or a registrar chose is logged as printable ASCII, and cannot start a log
+  line of its own: in pjsua's entries of several lines, those after the first start with `| `.
+  The agent still gets it unchanged.
+- `deploy-gateway.sh` counts only the gateway's own whole log lines when it checks that no call
+  is up, and takes the line for busy when it cannot see the gateway's sockets.
+- An authentication challenge inside a call is answered only if the call's INVITE came from a
+  trunk address, besides the request going to one. If your provider delivers calls from
+  addresses outside its registrar's DNS and challenges a BYE, list them in `sip_source_allow`;
+  the `[auth]` line names the address.
+- Responses go to the address a request came from, whatever its Via `maddr` says, in every
+  `sip_source_filter` mode and not only in `enforce`.
+- The brain socket is open to the gateway's own user only (mode 0600), whatever the umask. An
+  agent that reached it through the group must now run as that user.
 
 ## 0.7.0
 

@@ -8,6 +8,8 @@
 #include <pj/sock.h>
 #include <pj/string.h>
 
+#include "log_text.h"
+
 namespace teaport {
 
 namespace {
@@ -29,7 +31,7 @@ constexpr unsigned kLatePackets = 150;
 struct Filter {
     pjmedia_transport  base{};  // first: pjmedia's pointer to it is our pointer to the Filter
     pjmedia_transport* slave = nullptr;
-    std::string        callId;
+    std::string        callId;  // as the log shows it
 
     // The stream's, while attached.
     void* user = nullptr;
@@ -313,14 +315,14 @@ pjmedia_transport* filterRtpSource(pjmedia_transport* base, const std::string& c
     pj_grp_lock_t* lock = base->grp_lock;
     Filter* f = new Filter;
     f->slave = base;
-    f->callId = callId;
+    f->callId = logWord(callId);
     pj_ansi_snprintf(f->base.name, sizeof(f->base.name), "rtpsrc%p", static_cast<void*>(f));
     f->base.type = static_cast<pjmedia_transport_type>(PJMEDIA_TRANSPORT_TYPE_USER + 1);
     f->base.op = &ops;
     f->base.grp_lock = lock;
     if (!lock || pj_grp_lock_add_handler(lock, nullptr, f, &onDestroyed) != PJ_SUCCESS) {
         fprintf(stderr, "[rtp] call %s: cannot check where its audio comes from; refusing it\n",
-                callId.c_str());
+                f->callId.c_str());
         delete f;
         pjmedia_transport_close(base);
         return nullptr;

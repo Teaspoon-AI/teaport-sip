@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """systemd_notify.py [-b BINARY] - what the gateway tells systemd ($NOTIFY_SOCKET): ready, the
-registration's state, and the watchdog's pings, in time. About 10 s; loopback only."""
+registration's state, and the watchdog's pings, in time. Its confs set no log level, so it also
+checks that the default one keeps SIP messages out of the log. About 10 s; loopback only."""
 import argparse
 import os
 import socket
@@ -67,6 +68,9 @@ def run(name, modes, secs):
 states, pings = run("accepted", "ok", 6)
 check("accepted: ready, registering, registered",
       states == ["READY=1", "STATUS=Registering", "STATUS=Registered"], states)
+with open(f"{work}/accepted.log") as f:
+    check("accepted: no SIP message in the log at the default log level",
+          "[reg] REGISTERED" in (log := f.read()) and "--end msg--" not in log)
 gaps = [b - a for a, b in zip(pings, pings[1:])]
 check("accepted: a ping well within WATCHDOG_USEC", len(gaps) >= 3 and max(gaps) < WATCHDOG * 0.8,
       gaps)
