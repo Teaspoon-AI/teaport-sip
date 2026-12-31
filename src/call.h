@@ -116,6 +116,9 @@ public:
     void onCallState(pj::OnCallStateParam& prm) override;
     void onCallMediaState(pj::OnCallMediaStateParam& prm) override;
     void onDtmfDigit(pj::OnDtmfDigitParam& prm) override;
+    // Puts the RTP source filter (rtp_source.h) on each media transport pjsua opens for the
+    // call, before the SDP answer. SIP worker.
+    void onCreateMediaTransport(pj::OnCreateMediaTransportParam& prm) override;
     // Refuse a transfer. Backstops only: the transfer refusal module
     // (transfer_refusal.h) answers every REFER and every INVITE with Replaces before
     // pjsua's call layer sees it, so these never run while it is installed.

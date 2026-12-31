@@ -35,6 +35,7 @@ endforeach()
 add_executable(teaport-sip
   src/main.cpp
   src/transfer_refusal.cpp
+  src/rtp_source.cpp
   src/gateway.cpp
   src/call.cpp
   src/registrar_failover.cpp

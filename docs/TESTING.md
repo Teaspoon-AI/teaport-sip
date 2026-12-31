@@ -24,6 +24,7 @@ Python 3.8; those marked † also `python3-numpy` and the `pjsua` that
 | `agent_protocol.py` | What PROTOCOL.md promises an agent: refused controls, message sizes, playout, marks and clear, streams, a brain that stalls |
 | `fuzz.py` | Random SDP, SIP headers, RTP and RTCP cannot crash the gateway or keep it from taking a call; `-s SEED -t SECONDS` for longer runs |
 | `media_changes.py` | Offers full of media lines and re-INVITE churn cannot abort the gateway; hold, unhold and a moved RTP port keep the audio |
+| `rtp_source.py` | Call audio comes only from the address in the call's SDP, and ours goes only there, through re-INVITEs too; `rtp_source = any` |
 | `invite_flood.py` | Bursts of INVITEs are refused, and a refused one stays refused |
 | `transfer_refused.py` | REFER, Replaces, SUBSCRIBE, NOTIFY and MESSAGE get one 403 and cost no memory |
 | `source_allowlist.py` | `enforce` sends a stranger nothing and keeps no trace of the request. 2.5 min |

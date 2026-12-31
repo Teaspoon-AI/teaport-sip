@@ -75,6 +75,16 @@ register       = false
 # prefix. enforce with register = false needs at least one.
 #sip_source_allow = 192.0.2.10, 198.51.100.0/24
 
+# --- Where call audio comes from ---
+# rtp_source: sdp | any (any case; anything else is an error)
+#   sdp  only from the IP address the call's SDP names (any port), and ours goes
+#        only there. The default. If the brain does not hear the caller, look for
+#        "[rtp] ... dropping" in the log.
+#   any  from any address, and ours follows it: for far ends behind a NAT whose
+#        SDP names a private address. Whoever can reach the media ports can then
+#        take over a call's audio.
+#rtp_source = sdp
+
 # --- The brain's socket ---
 # Whoever connects hears the calls. For a service, use a private directory, such as
 # /run/teaport (systemd RuntimeDirectory=teaport).

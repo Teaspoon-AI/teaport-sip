@@ -19,7 +19,7 @@ unreadable, a directory), finds no recognised setting in it, or cannot run on it
   or asks for TLS or TCP: the gateway speaks SIP over UDP only;
 - a number out of range, or a `register` or `auto_answer` that is not a boolean;
 - a missing, empty or over-long `uds_path`;
-- a `sip_source_filter` or `sip_source_allow` it cannot use.
+- a `sip_source_filter`, `sip_source_allow` or `rtp_source` it cannot use.
 
 A bad command line exits 2, and a runtime failure (the port or the brain socket is in use)
 exits 1. Unknown keys, and lines that are not `key = value`, are skipped with a warning that
@@ -125,6 +125,33 @@ The list is kept in every mode, `off` included (the module then only notes where
 REGISTER goes): the trunk credentials below are decided by it. So `off` still prints the
 list's own lines (`[acl] allowlist now: ...` as the registrar's addresses are learned,
 and the A-only `[acl] WARNING`); it never looks at, or logs, a request.
+
+## Where call audio comes from
+
+With `rtp_source = sdp` (the default) RTP and RTCP are taken only from the IP address that
+the call's SDP names, and sent only there. Packets from any other address are dropped before
+anything looks at them (`src/rtp_source.h`). A re-INVITE or UPDATE that moves the media moves
+the address with it. The port may differ from the SDP's, and the gateway sends to the one the
+far end uses: NATs and SBCs often change it. RTCP may also use the address of an `a=rtcp`
+line, if the SDP has one. Like the allowlist, this checks UDP source
+addresses, which can be forged.
+
+If the SDP names an address the far end does not send from, the brain hears nothing from the
+caller. This happens with a phone behind a NAT that calls the gateway directly and names its
+private address, or a provider whose media comes from another node than it announces. The log
+says so, at every `log_level`, for the first three such addresses of a call, and gives the
+number of dropped packets when it ends:
+
+```
+[rtp] call 3c26@192.0.2.10: dropping RTP from 198.51.100.7:4000: not the address in the call's SDP (10.0.0.5). If the caller is not heard, their side sends from another address than it announces: set rtp_source = any
+[rtp] call 3c26@192.0.2.10: dropped 512 RTP and RTCP packets in all from addresses not in its SDP
+```
+
+If the caller is heard, the line is about somebody else's packets, and nothing needs doing.
+`rtp_source = any` takes audio from any address and sends the call's audio to wherever it
+comes from. That gets through such NATs, but whoever can reach the media ports during a call
+can then take over its audio, so use it only where it is needed, and restrict those ports to
+your provider in the firewall if you can.
 
 ## Trunk credentials
 

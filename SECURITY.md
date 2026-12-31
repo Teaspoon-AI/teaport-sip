@@ -16,5 +16,7 @@ Known limits, not vulnerabilities in themselves:
 - SIP and RTP are unencrypted: there is no TLS or SRTP yet.
 - `sip_source_filter = enforce` checks UDP source addresses, which can be forged. It reduces
   exposure; it is not authentication.
-- The default is `log`, which accepts requests from anyone. See
+- Call audio is accepted only from the IP address the call's SDP names, which can be forged
+  too. `rtp_source = any` accepts it from anyone.
+- The default `sip_source_filter` is `log`, which accepts requests from anyone. See
   [turning on the allowlist](docs/DEPLOY.md#turning-on-the-source-allowlist).

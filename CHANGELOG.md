@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1 - unreleased
+
+- Call audio is accepted only from the IP address the call's SDP names, and ours is sent only
+  there; before, pjmedia took it from any address and followed it. If a far end sends from
+  another address than its SDP names (behind a NAT, say), the log says so: set the new
+  `rtp_source = any` to have the old behaviour back.
+
 ## 0.7.0
 
 The first public release.

@@ -746,6 +746,10 @@ int Gateway::run() {
                             "call transfers would be followed",
                             __FILE__, __LINE__);
 
+        if (cfg_.rtpSource == "any")
+            fprintf(stderr, "[rtp] rtp_source = any: a call's audio is taken from any address, "
+                            "and ours is sent to where it comes from\n");
+
         // SIP UDP transport.
         pj::TransportConfig tcfg;
         tcfg.port = static_cast<unsigned>(cfg_.sipPort);

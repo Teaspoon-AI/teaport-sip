@@ -99,6 +99,8 @@ acl badprefix  'sip_source_allow = 192.0.2.0/x'
 acl mapped     'sip_source_allow = ::ffff:192.0.2.7'
 acl second     'sip_source_allow = 192.0.2.7, 198.51.100.0/24 garbage'
 acl nothing    'sip_source_filter = enforce'
+acl rtp-bad    'rtp_source = learn'
+acl rtp-good   'rtp_source = ANY'
 acl zeros      'sip_source_allow = 192.0.2.7/0032, 198.51.100.0/024'
 acl good       "$(printf 'sip_source_filter = ENFORCE\nsip_source_allow = 192.0.2.7, 198.51.100.0/24\nsip_source_allow = 2001:db8::/32 203.0.113.9')"
 printf 'sip_port = 5099\nregister = true\nregistrar_uri = sip:example.invalid\nuds_path = %s\nsip_source_filter = enforce\n' "$u" >"$work/acl-registrar.conf"
@@ -221,6 +223,8 @@ check acl-good       0  'OK \(--check-config: not starting\)' --check-config "$w
 absent acl-good-no-warning '[config]'
 check acl-zeros      0  'OK \(--check-config: not starting\)' --check-config "$work/acl-zeros.conf"
 check acl-registrar  0  'OK \(--check-config: not starting\)' --check-config "$work/acl-registrar.conf"
+check rtp-source     78 'rtp_source = "learn" is not one of sdp, any' --check-config "$work/acl-rtp-bad.conf"
+check rtp-source-any 0  'OK' --check-config "$work/acl-rtp-good.conf"
 check acl-not-start  78 'sip_source_filter = "block" is not one of' "$work/acl-mode.conf"
 # --check-config: validates, never starts
 check check-good     0  'OK \(--check-config: not starting\)' --check-config "$good"

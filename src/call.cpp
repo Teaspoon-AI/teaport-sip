@@ -10,6 +10,7 @@
 #include "gateway.h"
 #include "ipc/json_util.h"
 #include "ipc/protocol.h"
+#include "rtp_source.h"
 #include "sdnotify.h"
 #include "transfer_refusal.h"
 
@@ -484,6 +485,11 @@ void TeaportCall::onCallMediaState(pj::OnCallMediaStateParam& prm) {
 void TeaportCall::onDtmfDigit(pj::OnDtmfDigitParam& prm) {
     fprintf(stderr, "[call] %s DTMF '%s'\n", callId_.c_str(), prm.digit.c_str());
     gw_.sendDtmf(callId_, prm.digit);
+}
+
+void TeaportCall::onCreateMediaTransport(pj::OnCreateMediaTransportParam& prm) {
+    if (gw_.config().rtpSource == "any") return;  // pjmedia's own: learns the address
+    prm.mediaTp = filterRtpSource(static_cast<pjmedia_transport*>(prm.mediaTp), callId_);
 }
 
 void TeaportCall::onCallTransferRequest(pj::OnCallTransferRequestParam& prm) {

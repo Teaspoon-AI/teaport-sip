@@ -151,6 +151,9 @@ jobs:
       - name: Media changes, hold and hostile offers
         run: python3 test/media_changes.py -b build/teaport-sip
 
+      - name: Call audio only from the address in the SDP
+        run: python3 test/rtp_source.py -b build/teaport-sip
+
       - name: The protocol, as an agent sees it
         run: python3 test/agent_protocol.py -b build/teaport-sip
 

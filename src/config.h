@@ -150,6 +150,15 @@ struct Config {
     std::string            sourceFilter = "log";
     std::vector<SourceNet> sourceAllow;  // sip_source_allow: repeatable, comma-separated
 
+    // --- Where a call's audio may come from ---
+    //   sdp  only the IP address the call's SDP names, any port; RTP and RTCP from any other
+    //        is dropped (rtp_source.h)
+    //   any  any address, and our audio follows it: pjmedia's NAT traversal, for far ends
+    //        whose SDP names an address they do not send from (a private one behind a NAT).
+    //        Whoever can send to the media port can then take over a call's audio.
+    // Validated at load: a value that is not one of the two is an error.
+    std::string rtpSource = "sdp";
+
     // --- IPC to the brain ---
     std::string udsPath = "/tmp/teaport-sip.sock";
 
@@ -417,6 +426,13 @@ inline bool loadConfig(const std::string& path, Config& cfg) {
                 else
                     cfg.errors.push_back("sip_source_allow entry \"" + item + "\" " + why);
             }
+        }
+        else if (key == "rtp_source") {
+            const std::string v = detail::lower(val);
+            if (v == "sdp" || v == "any")
+                cfg.rtpSource = v;
+            else
+                cfg.errors.push_back("rtp_source = \"" + val + "\" is not one of sdp, any");
         }
         else if (key == "uds_path")       { cfg.udsPath = val; cfg.udsPathSet = true; }
         else if (key == "auto_answer") {
