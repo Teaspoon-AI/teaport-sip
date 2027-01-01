@@ -18,7 +18,7 @@ TEAPORT_SIP_TEST_REFUSE_LATE=1):
 
   1. Call A rings (180). In a `cancel` round the brain does not answer it; in a `bye`
      round the brain answers it and it is up.
-  2. N more INVITEs, paced (--pace, 40 ms), are each refused with 486.
+  2. N more INVITEs, paced (--pace, 150 ms), are each refused with 486.
   3. A's caller ends A: CANCEL (487) or BYE (200); the brain gets A's disconnected.
   4. Call C's INVITE, which makes the gateway reap A. C must ring (180), reach the
      brain, and be answerable (the brain's call.answer gets 200, then confirmed). In a
@@ -184,10 +184,10 @@ def main():
                     help="comma-separated refusal counts, one round each")
     ap.add_argument("--modes", default="cancel,bye",
                     help="how A ends: cancel (it rings) and/or bye (it was answered)")
-    ap.add_argument("--pace", type=float, default=0.04,
+    ap.add_argument("--pace", type=float, default=0.15,
                     help="seconds between refused INVITEs (each one refused late costs "
-                         "pjsua a call setup, and the gateway caps those a second, "
-                         ")")
+                         "pjsua a call setup, and the gateway caps those: 8 a "
+                         "second from one address)")
     args = ap.parse_args()
     if args.port == 5060:
         sys.exit("refusing port 5060 (the production SIP port)")

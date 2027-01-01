@@ -6,6 +6,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <memory>
 #include <mutex>
@@ -116,6 +117,9 @@ public:
     void onCallState(pj::OnCallStateParam& prm) override;
     void onCallMediaState(pj::OnCallMediaStateParam& prm) override;
     void onDtmfDigit(pj::OnDtmfDigitParam& prm) override;
+    // Puts the RTP source filter (rtp_source.h) on each media transport pjsua opens for the
+    // call, before the SDP answer. SIP worker.
+    void onCreateMediaTransport(pj::OnCreateMediaTransportParam& prm) override;
     // Refuse a transfer. Backstops only: the transfer refusal module
     // (transfer_refusal.h) answers every REFER and every INVITE with Replaces before
     // pjsua's call layer sees it, so these never run while it is installed.
@@ -123,11 +127,19 @@ public:
     void onCallReplaceRequest(pj::OnCallReplaceRequestParam& prm) override;
 
     // On the SIP worker (or main at teardown), never the brain-socket thread: see
-    // answerCall. answerCall and hangupCall return false, doing nothing, when the call
-    // has ended (or left its pjsua slot), and true when they asked pjsua.
-    bool answerCall();  // 200 OK
+    // answerCall.
+    enum class Act {
+        Done,    // pjsua has done it (or the call was answered already)
+        Ended,   // nothing done: the call has ended, or left its pjsua slot
+        Failed,  // pjsua refused; logged
+    };
+    Act answerCall();  // 200 OK
     void ringCall();    // 180 Ringing (auto_answer=false: the brain answers later)
-    bool hangupCall();  // 603 if not answered yet, BYE if up
+    // `code` (603) if not answered yet, BYE if up.
+    Act hangupCall(pjsip_status_code code = PJSIP_SC_DECLINE);
+    // Hangs the call up if it has reached one of the config's limits (ring_timeout,
+    // media_timeout, max_call_time). SIP worker, once a second (Gateway::runLimits).
+    void checkLimits();
 
     const std::string& callId() const { return callId_; }
     // The number of its audio stream, set once from onIncomingCall, before any media.
@@ -158,12 +170,30 @@ private:
     // Points this pj::Call at no slot, so ~Call leaves pjsua's call table alone. Only
     // from ~TeaportCall; see there.
     void detachFromSlot();
+    // Whether the caller's end has shown itself since the last time this was asked: an RTP
+    // packet, or an RTCP report. True while the call is on hold, when none need come.
+    bool mediaHeard();
+    // Whether another DTMF digit may go to the brain and the log now. A caller can send
+    // digits as fast as it can send RTP packets. Any thread.
+    bool admitDtmf();
+    static constexpr double kDtmfBurst = 40, kDtmfPerSecond = 10;
 
+    using Clock = std::chrono::steady_clock;
     Gateway&                 gw_;
     std::unique_ptr<TapPort> tap_;
     std::string              callId_;
     uint32_t                 stream_ = 0;
     bool                     answered_ = false;  // 200 sent (answerCall's threads only)
+    // For checkLimits; SIP worker only.
+    const Clock::time_point  arrivedAt_ = Clock::now();
+    Clock::time_point        answeredAt_;
+    Clock::time_point        heardAt_;           // the answer, then the last mediaHeard()
+    unsigned                 heardCount_ = 0;    // packets and reports, at the last look
+    // For admitDtmf: digits come on pjmedia's worker (RTP) and on the SIP worker (INFO).
+    std::mutex               dtmfMtx_;
+    double                   dtmfTokens_ = kDtmfBurst;
+    Clock::time_point        dtmfAt_ = arrivedAt_;
+    unsigned long            dtmfDropped_ = 0;
     // Set on whichever thread reports DISCONNECTED (the SIP worker, which also runs a
     // brain's hangup, or main at shutdown); read on the SIP worker (the reaper, a brain
     // control's check in answerCall/hangupCall) and by Gateway::callFor's early out on

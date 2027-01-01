@@ -39,10 +39,12 @@ start_brain() {
 }
 
 # call_and_record LOCAL_PORT TARGET [PJSUA OPTIONS...]: plays the tone for 6 s and records
-# what comes back. G.711 only, so the codec does not depend on pjsua's defaults.
+# what comes back. G.711 only, so the codec does not depend on pjsua's defaults. Bound to
+# 127.0.0.1, so that its SDP names the address it sends from (rtp_source = sdp), which on a
+# machine without a network would be the 127.0.1.1 of its host name.
 call_and_record() {
   local port="$1" target="$2"; shift 2
-  (sleep 9; echo q) | "$PJSUA" --null-audio --clock-rate 16000 --local-port "$port" --no-tcp \
+  (sleep 9; echo q) | "$PJSUA" --null-audio --clock-rate 16000 --local-port "$port" --no-tcp --bound-addr 127.0.0.1 \
       --dis-codec opus --dis-codec speex/8000 --dis-codec speex/16000 \
       --dis-codec speex/32000 --dis-codec G722 --dis-codec iLBC --dis-codec GSM \
       --play-file "$TONE" --auto-play --rec-file "$REC" --auto-rec \

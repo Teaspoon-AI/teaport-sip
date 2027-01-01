@@ -85,31 +85,55 @@ gw_pid() { local p; p="$($SYSTEMCTL show -p MainPID --value "$GW_UNIT" 2>/dev/nu
 #  - its own "[gw] ready" line is in the journal for its pid (so the journal is
 #    readable and has not rotated past its start -- otherwise "no calls seen"
 #    means nothing),
-#  - no call-id whose last "[call] <id> state=" line is anything but
-#    disconnected (the gateway auto-answers several calls at once, so the last
-#    line alone is not enough),
+#  - every call it logged as incoming has its "[call] <id> state=disconnected" line,
 #  - no RTP/RTCP socket pair (adjacent UDP ports) held by the process: pjsua opens
 #    them per call and closes them at hangup, so this holds even if journald
-#    dropped lines.
+#    dropped lines, or at log level 4, where a caller's own text is in the journal.
+# Only whole lines of the gateway's own count, from "[call]" at the start to the end. The
+# Call-ID in them is the caller's: one word from 0.7.1 on, but 0.7.0 printed it as it came,
+# spaces and all. Whatever does not add up is a call that is up.
+open_calls() {
+  LC_ALL=C awk '
+    /^\[call\] incoming from / {
+      id = match($0, /.*\(id=/) ? substr($0, RLENGTH + 1) : "?)"
+      sub(/\)$/, "", id); up[id]++; next
+    }
+    /^\[call\] .* state=[a-z]+ \([A-Z]*\)$/ {
+      match($0, /.* state=/)
+      id = substr($0, 8, RLENGTH - 14); split(substr($0, RLENGTH + 1), s, " ")
+      if (s[1] != "disconnected") { if (up[id] < 1) up[id] = 1 }
+      else if (up[id] > 0) up[id]--
+      last[id] = s[1]
+    }
+    END {
+      for (id in up) if (up[id] > 0) {
+        shown = substr(id, 1, 96); gsub(/[^ -~]/, "?", shown)
+        print "    " shown " (" (last[id] == "" ? "incoming" : last[id]) ")"
+      }
+    }'
+}
+
 idle_check() {
-  local pid log calls pairs
+  local pid log calls socks pairs
   pid="$(gw_pid)"
   if [ "$pid" = 0 ]; then say "  $GW_UNIT is not running: no call to interrupt"; return 0; fi
   log="$($JOURNALCTL -b -u "$GW_UNIT" _PID="$pid" -o cat --no-pager 2>/dev/null)"
-  if ! grep -qF '[gw] ready.' <<<"$log"; then
+  if ! grep -q '^\[gw\] ready\.' <<<"$log"; then
     say "  cannot see pid $pid's '[gw] ready' line in the journal (unreadable, rotated, or still"
     say "  starting): refusing to call the line idle"
     return 1
   fi
-  calls="$( { grep -oE '\[call\] incoming from .* \(id=[^)]+\)' <<<"$log" \
-                | sed -E 's/.*\(id=([^)]+)\)/\1 incoming/'
-              grep -oE '\[call\] [^ ]+ state=[a-z]+' <<<"$log" \
-                | sed -E 's/^\[call\] ([^ ]+) state=([a-z]+)/\1 \2/'; } \
-            | awk '{s[$1]=$2} END {for (k in s) if (s[k] != "disconnected") print "    " k " (" s[k] ")"}')"
-  pairs="$(ss -Huanp 2>/dev/null | awk -v p="pid=$pid," 'index($0, p) {n = split($4, a, ":"); print a[n]}' \
-           | sort -n | awk 'NR > 1 && $1 == prev + 1 {c++} {prev = $1} END {print c + 0}')"
+  if ! calls="$(open_calls <<<"$log")"; then
+    say "  could not read the calls out of the journal: refusing to call the line idle"; return 1
+  fi
+  socks="$(ss -Huanp 2>/dev/null | awk -v p="pid=$pid," 'index($0, p) {n = split($4, a, ":"); print a[n]}' | sort -n)"
+  pairs="$(awk 'NR > 1 && $1 == prev + 1 {c++} {prev = $1} END {print c + 0}' <<<"$socks")"
   if [ -n "$calls" ]; then say "  call(s) up on pid $pid:"; say "$calls"; return 1; fi
   if [ "$pairs" -gt 0 ]; then say "  pid $pid holds $pairs RTP/RTCP socket pair(s): a call's media is up"; return 1; fi
+  if [ -z "$socks" ]; then  # not even its SIP socket
+    say "  cannot see pid $pid's sockets (is ss installed, and are you its user?): refusing to call the line idle"
+    return 1
+  fi
   say "  idle: pid $pid is ready, every call it logged is disconnected, no media sockets"
   return 0
 }

@@ -15,7 +15,8 @@ id_uri = sip:svc@127.0.0.1
 
 # --- Registration ---
 # Set register = true and your provider's or PBX's registrar and credentials.
-# realm: the digest realm the credentials are for; * = any.
+# realm: the digest realm the credentials are for; * = any. If you know your provider's, set
+# it: the password's digest is then given for no other.
 register       = false
 #registrar_uri = sip:sip.example.com
 #realm         = *
@@ -75,8 +76,19 @@ register       = false
 # prefix. enforce with register = false needs at least one.
 #sip_source_allow = 192.0.2.10, 198.51.100.0/24
 
+# --- Where call audio comes from ---
+# rtp_source: sdp | any (any case; anything else is an error)
+#   sdp  only from the IP address the call's SDP names (any port), and ours goes
+#        only there. The default. If the brain does not hear the caller, look for
+#        "[rtp] ... dropping" in the log.
+#   any  from any address, and ours follows it: for far ends behind a NAT whose
+#        SDP names a private address. Whoever can reach the media ports can then
+#        take over a call's audio.
+#rtp_source = sdp
+
 # --- The brain's socket ---
-# Whoever connects hears the calls. For a service, use a private directory, such as
+# Whoever connects hears the calls, so only the gateway's own user may (mode 0600): run the
+# brain as that user. For a service, use a private directory, such as
 # /run/teaport (systemd RuntimeDirectory=teaport).
 uds_path = /tmp/teaport-sip.sock
 
@@ -84,10 +96,22 @@ uds_path = /tmp/teaport-sip.sock
 # auto_answer=true answers inbound INVITEs with 200 immediately. Set false to
 # have the brain drive answering via a call.answer control message: the INVITE is
 # answered 180 Ringing at once, so the caller hears ringback until the brain
-# answers (or until they give up, if it never does).
+# answers, they give up, or ring_timeout ends it.
 auto_answer   = true
-log_level     = 4
-app_log_level = 4
+# Call limits, in seconds (0 = no limit): there is one line, so a call that nobody ends
+# would keep every other caller out.
+#   ring_timeout   a call not answered by then is refused (480)
+#   media_timeout  an answered call that sends nothing (no RTP, no RTCP) for this long is
+#                  hung up, unless it is on hold
+#   max_call_time  a call is hung up this long after its answer, on hold or not
+#ring_timeout  = 180
+#media_timeout = 60
+#max_call_time = 7200
+# pjsua's own log, 0 to 6: how much it writes, and how much of that reaches the journal.
+# From 4 up it writes every SIP message whole: callers' numbers and login digests included.
+# Raise both only to look into a problem, then put them back.
+log_level     = 3
+app_log_level = 3
 
 # --- Echo cancellation (AEC) ---
 # Cancel the bot's own audio (what we play out to the caller) out of the caller

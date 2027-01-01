@@ -9,7 +9,7 @@ an answered call (straight to the SIP port, or with an INVITE forged from a trun
 whose Contact or Record-Route names the caller) chose the realm and the nonce and got an
 offline MD5 attack on the trunk password. The gateway now answers an in-dialog challenge
 only when the challenged request went to a trunk address (the registrar's addresses, plus
-sip_source_allow), in every sip_source_filter mode; where the challenge came from is
+sip_source_allow) and the call's INVITE came from one, in every sip_source_filter mode; where the challenge came from is
 logged, not checked.
 
 Every address is a 127.34.x.x loopback address (Linux answers for all of 127/8). The
@@ -23,12 +23,16 @@ trace shows every request the gateway sends, in full.
      calls, each answered by the brain and hung up by it, so the gateway sends the BYE:
        direct call, Contact at the attacker, 401 and then 407 (off and log only: enforce
          drops a direct caller's INVITE);
+       direct call whose Record-Route names the trunk, so the BYE goes to the trunk, which
+         challenges it: not answered (off and log only);
        INVITE from the trunk address (forged, as UDP permits), Contact at the attacker,
          401;
        the same, but the attacker sends its 401 from the trunk address (it has seen the
          BYE, so it can forge the answer: the challenge's source alone proves nothing);
        INVITE from the trunk address whose Contact is the trunk but whose Record-Route
          names the attacker, so the BYE goes to the attacker, 401;
+       control: a trunk call whose Contact is on no list and whose Record-Route names the
+         trunk (an SBC that hands over an inner Contact), the BYE challenged: answered;
        controls: a trunk call whose BYE the trunk answers 200, and trunk calls whose BYE
          the trunk challenges 401 and 407 (realm trunk.test): answered, once, with the
          credentials, to the trunk, and the trunk's 200 ends it; the same 401 sent from
@@ -288,6 +292,7 @@ def hang_up(brain, cid):
 
 def tx_requests(text):
     """pjsua's trace of every request the gateway sent: (method, destination ip, text)."""
+    text = text.replace("\n| ", "\n")  # the mark on an entry's lines after its first
     out = []
     for m in re.finditer(r"TX \d+ bytes Request msg (\S+?)/cseq=\d+ \([^)]*\) to \w+ "
                          r"([\d.]+):\d+:\n(.*?)\n--end msg--", text, re.S):
@@ -431,6 +436,19 @@ def mode_round(work, check, mode):
                 attack_checks(f"{mode}: {label}", check, w, gw, cid)
                 refused.append((label, [f"{code} to BYE", f'realm "{ATTACK_REALM}"',
                                         f"{ATTACKER}:{w.attacker.port}", "not answered"]))
+        # Its slot is the one the trunk calls below get next: they must be answered.
+        label = "direct call, Record-Route at the trunk"
+        cid, ok = call(label, w.caller, w.attacker, rr=w.trunk, policy_peer=w.trunk,
+                       policy={"mode": "401", "realm": TRUNK_REALM, "nonce": TRUNK_NONCE})
+        if ok:
+            byes = [r for r in w.trunk.got(cid) if r[1].startswith("BYE ")]
+            check(f"{mode}: {label}: the BYE went through the trunk, for the attacker's Contact, "
+                  "without credentials",
+                  len(byes) == 1 and f"{ATTACKER}:{w.attacker.port}" in byes[0][1]
+                  and not AUTH_RE.search(byes[0][3]), [r[1] for r in byes])
+            refused.append((label, ["401 to BYE", f"sent to {TRUNK}:{w.trunk.port}",
+                                    f"not answered: the call's INVITE came from {CALLER}:"
+                                    f"{w.caller.port}, which is not a trunk address"]))
     label = "forged trunk INVITE, Contact at the attacker"
     cid, ok = call(label, w.trunk, w.attacker, policy={"mode": "401"})
     if ok:
@@ -475,6 +493,14 @@ def mode_round(work, check, mode):
               gw.lines("[auth]"))
         return lines
 
+    # An SBC that hands over the far end's Contact, itself in the Record-Route. (`forger` is
+    # only another port of the trunk's here, for [auth] lines of its own.)
+    label = "trunk call, an inner Contact, BYE challenged 401"
+    cid, ok = call(label, w.forger, w.other, rr=w.forger, policy_peer=w.forger,
+                   policy={"mode": "401", "realm": TRUNK_REALM, "nonce": TRUNK_NONCE})
+    if ok:
+        answered_once(label, w.forger, cid, "401", f"{TRUNK}:{w.forger.port}",
+                      f"sip_source_allow {TRUNK}")
     # An SBC that answers from another address than the one we sent to: the request went
     # to the trunk, so it is answered, and the line says where the challenge came from.
     label = "trunk call, BYE challenged 401 from another provider address"

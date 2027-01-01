@@ -7,6 +7,8 @@
 #include <fstream>
 #include <sstream>
 
+#include "log_text.h"
+
 namespace teaport {
 
 RegistrarFailover* RegistrarFailover::s_self = nullptr;
@@ -449,6 +451,7 @@ void RegistrarFailover::onResolved(pj_status_t status, void* token,
                                    const pjsip_server_addresses* addr) {
     auto* job = static_cast<ResolveJob*>(token);
     RegistrarFailover* self = s_self;
+    // A caller's words, when it is the host of its Contact or Record-Route.
     const pj_str_t& host = job->target.addr.host;
 
     if ((status != PJ_SUCCESS || !addr || addr->count == 0) && !job->viaSystem &&
@@ -458,7 +461,7 @@ void RegistrarFailover::onResolved(pj_status_t status, void* token,
         // name only /etc/hosts knows and a nameserver entry that is simply wrong.
         char err[PJ_ERR_MSG_SIZE];
         pj_strerror(status, err, sizeof(err));
-        std::string line = "[dns] " + pjToStd(host) + ": DNS lookup failed (" + err +
+        std::string line = "[dns] " + logWord(host, 255) + ": DNS lookup failed (" + err +
                            "); trying getaddrinfo()";
         {
             // Once per host and reason, not on every REGISTER refresh.
@@ -476,8 +479,8 @@ void RegistrarFailover::onResolved(pj_status_t status, void* token,
     if (status != PJ_SUCCESS || !addr) {
         char err[PJ_ERR_MSG_SIZE];
         pj_strerror(status, err, sizeof(err));
-        fprintf(stderr, "[dns] %.*s: could not be resolved (%s)\n",
-                static_cast<int>(host.slen), host.ptr, err);
+        fprintf(stderr, "[dns] %s: could not be resolved (%s)\n",
+                logWord(host, 255).c_str(), err);
         (*job->cb)(status, job->token, addr);
         return;
     }
@@ -500,7 +503,7 @@ void RegistrarFailover::reorder(const pj_str_t& host, pjsip_server_addresses& a)
     regAddrs_.clear();
     for (unsigned i = 0; i < a.count; ++i) {
         Address r;
-        r.name = pjToStd(a.entry[i].name);
+        r.name = logText(a.entry[i].name, 255);  // from DNS, and only ever logged
         r.addr = a.entry[i].addr;
         r.priority = a.entry[i].priority;
         r.weight = a.entry[i].weight;
@@ -547,8 +550,8 @@ void RegistrarFailover::reorder(const pj_str_t& host, pjsip_server_addresses& a)
         } else if (enabled_ && isStickyLocked(e.addr)) {
             note = "  (registered here)";
         }
-        fprintf(stderr, "[dns]   %u. %.*s %s priority=%u weight=%u%s\n", i + 1,
-                static_cast<int>(e.name.slen), e.name.ptr, addrStr(e.addr).c_str(),
+        fprintf(stderr, "[dns]   %u. %s %s priority=%u weight=%u%s\n", i + 1,
+                logText(e.name, 255).c_str(), addrStr(e.addr).c_str(),
                 e.priority, e.weight, note.c_str());
     }
 }
@@ -600,7 +603,7 @@ void RegistrarFailover::onRegState(const pj::OnRegStateParam& prm, bool regIsAct
         const pj_str_t kWarning = {const_cast<char*>("Warning"), 7};
         auto* w = static_cast<pjsip_generic_string_hdr*>(
             pjsip_msg_find_hdr_by_name(rd->msg_info.msg, &kWarning, nullptr));
-        if (w) warning = pjToStd(w->hvalue);
+        if (w) warning = logText(w->hvalue, 256);
     }
 
     const bool noDigest = prm.status == PJSIP_EINVALIDALGORITHM;
@@ -657,7 +660,7 @@ void RegistrarFailover::onRegState(const pj::OnRegStateParam& prm, bool regIsAct
         } else {
             regViaLogged_.clear();
             // The response detail pjsua's own line leaves out: which node, and why.
-            std::string detail = std::to_string(code) + " " + prm.reason;
+            std::string detail = std::to_string(code) + " " + logText(prm.reason);
             if (!where.empty()) detail += " from " + where;
             if (noBinding) detail += ", but it grants no registration";
             if (retryAfter >= 0) detail += "; Retry-After: " + std::to_string(retryAfter);

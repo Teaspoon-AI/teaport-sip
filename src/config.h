@@ -150,13 +150,29 @@ struct Config {
     std::string            sourceFilter = "log";
     std::vector<SourceNet> sourceAllow;  // sip_source_allow: repeatable, comma-separated
 
+    // --- Where a call's audio may come from ---
+    //   sdp  only the IP address the call's SDP names, any port; RTP and RTCP from any other
+    //        is dropped (rtp_source.h)
+    //   any  any address, and our audio follows it: pjmedia's NAT traversal, for far ends
+    //        whose SDP names an address they do not send from (a private one behind a NAT).
+    //        Whoever can send to the media port can then take over a call's audio.
+    // Validated at load: a value that is not one of the two is an error.
+    std::string rtpSource = "sdp";
+
     // --- IPC to the brain ---
     std::string udsPath = "/tmp/teaport-sip.sock";
 
     // --- Behaviour ---
     bool        autoAnswer  = true;  // answer inbound calls with 200 immediately
-    int         logLevel    = 4;     // PJSUA2 log level 0..6
-    int         appLogLevel = 4;
+    // --- Call limits, in seconds; 0 = no limit ---
+    // There is one line, so a call that nobody ends turns every later caller away.
+    int         ringTimeout  = 180;   // not answered by then: refused 480
+    int         mediaTimeout = 60;    // answered, and no RTP or RTCP for this long: hung up
+                                      // (not while on hold; see TeaportCall::checkLimits)
+    int         maxCallTime  = 7200;  // from the answer: hung up
+    // PJSUA2 log levels, 0..6. From 4 up, the log gets every SIP message whole.
+    int         logLevel    = 3;
+    int         appLogLevel = 3;
 
     // --- Echo cancellation (AEC) ---
     // Run pjmedia's echo canceller on the caller signal: reference = the bot
@@ -418,12 +434,22 @@ inline bool loadConfig(const std::string& path, Config& cfg) {
                     cfg.errors.push_back("sip_source_allow entry \"" + item + "\" " + why);
             }
         }
+        else if (key == "rtp_source") {
+            const std::string v = detail::lower(val);
+            if (v == "sdp" || v == "any")
+                cfg.rtpSource = v;
+            else
+                cfg.errors.push_back("rtp_source = \"" + val + "\" is not one of sdp, any");
+        }
         else if (key == "uds_path")       { cfg.udsPath = val; cfg.udsPathSet = true; }
         else if (key == "auto_answer") {
             if (!detail::parseBool(val, cfg.autoAnswer))
                 cfg.errors.push_back("auto_answer = \"" + val + "\" is not a boolean "
                                      "(true/false, yes/no, on/off, 1/0)");
         }
+        else if (key == "ring_timeout")   intKey(key, val, 0, 86400, cfg.ringTimeout);
+        else if (key == "media_timeout")  intKey(key, val, 0, 86400, cfg.mediaTimeout);
+        else if (key == "max_call_time")  intKey(key, val, 0, 86400, cfg.maxCallTime);
         else if (key == "log_level")      intKey(key, val, 0, 6, cfg.logLevel);
         else if (key == "app_log_level")  intKey(key, val, 0, 6, cfg.appLogLevel);
         else if (key == "aec")            cfg.aec          = detail::asBool(val, "aec");

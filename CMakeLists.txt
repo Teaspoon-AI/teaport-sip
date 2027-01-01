@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 cmake_minimum_required(VERSION 3.16)
 # The version is a fallback: a build from a git checkout is stamped by git describe.
-project(teaport-sip VERSION 0.7.0 LANGUAGES CXX)
+project(teaport-sip VERSION 0.7.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -35,6 +35,7 @@ endforeach()
 add_executable(teaport-sip
   src/main.cpp
   src/transfer_refusal.cpp
+  src/rtp_source.cpp
   src/gateway.cpp
   src/call.cpp
   src/registrar_failover.cpp

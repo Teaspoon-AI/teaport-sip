@@ -96,6 +96,8 @@ instead of greeting them from scratch).
 ```json
 {"type":"dtmf","call_id":"<sip-call-id>","digit":"5"}
 ```
+A call's first 40 digits come at any speed, and then 10 a second, saved up to 40 again while
+it is slower. Digits beyond that are dropped; the log counts them.
 
 `audio.mark` — the gateway has sent the caller everything you sent before the mark of this
 `name`; or, with `"cleared":true`, an `audio.clear` dropped some of it. Do not count on marks
@@ -115,6 +117,7 @@ on. `message` is for people, and its wording may change.
 | `bad_message` | not one whole JSON object, or a field missing or of the wrong kind |
 | `unknown_type` | no such message |
 | `no_such_call` | the `call_id` is not the current call's. Normal when a call has just ended |
+| `call_failed` | `call.answer` or `call.hangup` was tried and failed. `call.state` still tells you if the call ends |
 | `wrong_proto` | your `hello` names another protocol version |
 | `wrong_stream` | audio for a stream that is not the current call's (told once, until the stream changes). Normal when a call has just ended |
 | `bad_audio` | an audio frame without a whole stream number, or with half a sample |
@@ -192,14 +195,20 @@ itself, whatever the state of the line. It takes no subscriptions or messages ei
 SUBSCRIBE, NOTIFY and MESSAGE gets `403`. The brain hears nothing of them, and the call in
 progress is untouched.
 
+The gateway ends a call by itself when it rings, stays without media, or lasts longer than
+the config allows ([call limits](CONFIGURATION.md#call-limits)). The brain gets the same
+`disconnected` as when the caller hangs up.
+
 One call at a time: an INVITE that arrives while a call is ringing or up is
 answered `486 Busy Here` by the gateway itself, and the brain hears nothing of it
 (no `call.incoming`). The call in progress is untouched.
 
 The same goes for the gateway's other refusals: `503 Service
-Unavailable` while it is shutting down, `503` for a new call once 16 calls were
-set up in the last second (a flood, or a trunk's retry storm; no real line comes
-near it), and `488 Not Acceptable Here` for an offer with more than two audio or text
+Unavailable` while it is shutting down, `503` for a new call once 16 audio or text
+streams were set up in the last second, or 8 from the same IP address (a flood, or a trunk's
+retry storm; no real line comes near it; an ordinary call is one stream, and an INVITE without
+an offer counts as two), `400` for an offer that is not valid SDP, `415` for a
+body that is not SDP, and `488 Not Acceptable Here` for an offer with more than two audio or text
 streams. Inside a call, re-INVITEs that arrive faster than that get `491`, and other requests beyond 20
 a second `503`; the call goes on. The brain hears of none of them. A call that is set up reaches the brain as
 usual, so in a flood of INVITE+CANCEL the brain sees up to 16 short calls a second.
@@ -219,8 +228,9 @@ brain: it heard `disconnected` when the hangup was issued, as always.
 With `auto_answer=false`, the gateway answers the INVITE with `180 Ringing` at
 once (the caller hears ringback; the call goes to `early`), and the brain sends
 `call.answer` when it is ready, between `call.incoming` and `confirmed` -- or
-never: a call the brain does not answer rings until the caller gives up (or the
-far end times it out), and ends with `disconnected` like any other.
+never: a call the brain does not answer rings until the caller gives up, the
+far end times it out or the gateway refuses it (`ring_timeout`, 3 minutes unless
+set), and ends with `disconnected` like any other.
 
 ```
 gateway → call.incoming {call_id, from, to}

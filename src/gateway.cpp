@@ -8,6 +8,7 @@
 #include "call.h"
 #include "ipc/json_util.h"
 #include "ipc/protocol.h"
+#include "log_text.h"
 #include "sdnotify.h"
 #include "transfer_refusal.h"
 
@@ -35,9 +36,22 @@ struct BrainControlScope {
     BrainControlScope& operator=(const BrainControlScope&) = delete;
 };
 
-// True while this thread is inside Gateway::runControls. pjsua can poll its events from
-// inside its own calls (see runControls); a control timer that fires there, nested in a
-// control's act, must not run the queue again on the same thread.
+// pjsua's own log: to stdout as before, but as logEntry shows it.
+class PjsuaLog : public pj::LogWriter {
+public:
+    void write(const pj::LogEntry& e) override {
+        const std::string s = logEntry(e.msg);
+        fwrite(s.data(), 1, s.size(), stdout);
+        fflush(stdout);
+    }
+};
+
+// How often the active call is held against its limits (Gateway::runLimits).
+constexpr unsigned kLimitCheckMs = 1000;
+
+// True while this thread is inside Gateway::runControls or runLimits. pjsua can poll its
+// events from inside its own calls (see runControls); a timer that fires there, nested in
+// a control's act or a limit's hangup, must run neither again on the same thread.
 thread_local bool tlRunningControls = false;
 
 struct RunningControlsScope {
@@ -66,13 +80,20 @@ void MediaBridge::start() {
 
 void MediaBridge::stop() {
     if (!running_.exchange(false)) return;
-    cv_.notify_all();
+    wakeWriter();
     if (writer_.joinable()) writer_.join();
+}
+
+void MediaBridge::wakeWriter() {
+    // Call it after the change the writer is to see. The lock waits out a writer that has
+    // looked and is not asleep yet, which would miss the notification.
+    { std::lock_guard<std::mutex> lk(cvMtx_); }
+    cv_.notify_one();
 }
 
 void MediaBridge::pushCapture(uint32_t stream, const uint8_t* pcm, size_t len) {
     captureQ_.push(stream, pcm, len);
-    cv_.notify_one();
+    wakeWriter();
 }
 
 size_t MediaBridge::popPlayout(uint32_t stream, uint8_t* out, size_t cap) {
@@ -103,7 +124,7 @@ void MediaBridge::pushPlayout(uint32_t stream, const uint8_t* pcm, size_t len) {
 
 void MediaBridge::mark(uint32_t stream, const std::string& name) {
     switch (playout_.mark(stream, name)) {
-        case Playout::Mark::Ok:          cv_.notify_one(); break;
+        case Playout::Mark::Ok:          wakeWriter(); break;
         case Playout::Mark::WrongStream: break;  // the call ended just now
         case Playout::Mark::Full:
             uds_.sendError("too_many_marks", "100 marks are waiting; ignored '" + name + "'");
@@ -114,7 +135,7 @@ void MediaBridge::mark(uint32_t stream, const std::string& name) {
 void MediaBridge::clearPlayout(uint32_t stream) {
     playout_.clear(stream);
     fullTold_ = false;
-    cv_.notify_one();
+    wakeWriter();
 }
 
 MediaBridge::Flushed MediaBridge::reset() {
@@ -249,7 +270,7 @@ void Gateway::onBrainConnected() {
 
     std::string what = replayed.callId.empty()
         ? std::string("hello, no call to replay")
-        : "hello + replay of call " + replayed.callId + " (state=" +
+        : "hello + replay of call " + logWord(replayed.callId) + " (state=" +
               (replayed.state.empty() ? std::string("none sent yet") : replayed.state) + ")";
     if (failedAt)
         fprintf(stderr,
@@ -278,7 +299,7 @@ void Gateway::onBrainDisconnected() {
         fprintf(stderr,
                 "[gw] brain socket closed mid-call (%s, state=%s); the call stays up and "
                 "is replayed to the next brain that connects; flushed %zu playout frames\n",
-                c.callId.c_str(), c.state.empty() ? "none sent yet" : c.state.c_str(),
+                logWord(c.callId).c_str(), c.state.empty() ? "none sent yet" : c.state.c_str(),
                 fl.playout);
 }
 
@@ -325,11 +346,11 @@ void Gateway::forgetCall(const std::string& callId) {
     }
     if (forgot)
         fprintf(stderr, "[gw] call %s: state unknown, so it will not be replayed to a "
-                        "brain that connects later\n", callId.c_str());
+                        "brain that connects later\n", logWord(callId).c_str());
 }
 
 void Gateway::waitForHangups() {
-    // pjsua frees a call's slot (and counts it out of pjsua_call_get_count) only when its
+    // pjsua frees a call's slot only when its
     // INVITE session is disconnected, i.e. when its BYE got a final response, was refused a
     // challenge, or timed out (pjsua_call.c, pjsua_call_on_state_changed); the
     // DISCONNECTED the brain hears comes earlier, at the hangup. Until the account is
@@ -337,12 +358,19 @@ void Gateway::waitForHangups() {
     // answers the trunk's; after it, pjsua answers from the call's dialog,
     // which has no credentials, so a trunk that challenges our BYE would be refused and its
     // leg left up. So wait for them, a little. A far end that never answers costs the wait.
+    // Counted with pjsua_enum_calls, which takes pjsua's lock; pjsua_call_get_count reads
+    // the counter without it, while the SIP worker writes it.
+    auto count = [] {
+        pjsua_call_id ids[PJSUA_MAX_CALLS];
+        unsigned n = PJSUA_MAX_CALLS;
+        return pjsua_enum_calls(ids, &n) == PJ_SUCCESS ? n : 0;
+    };
     const int capMs = hooks_.byeWaitMs ? hooks_.byeWaitMs : kShutdownByeWaitMs;
     const auto start = std::chrono::steady_clock::now();
-    const unsigned first = pjsua_call_get_count();
+    const unsigned first = count();
     if (!first) return;
     unsigned left = first;
-    while ((left = pjsua_call_get_count()) &&
+    while ((left = count()) &&
            std::chrono::steady_clock::now() - start < std::chrono::milliseconds(capMs))
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -391,7 +419,13 @@ void Gateway::testHookDisconnect() {
 }
 
 void Gateway::testHookControlAct(const char* type) {
-    if (!hooks_.controlActDelayMs || !tlBrainControl) return;
+    if (!tlBrainControl) return;
+    if (hooks_.failControl) {
+        hooks_.failControl = 0;  // once
+        fprintf(stderr, "[gw] TEST HOOK: failing %s\n", type);
+        throw pj::Error(PJ_EUNKNOWN, type, "test hook", __FILE__, __LINE__);
+    }
+    if (!hooks_.controlActDelayMs) return;
     fprintf(stderr, "[gw] TEST HOOK: holding %s for %d ms between its check and the act\n",
             type, hooks_.controlActDelayMs);
     std::this_thread::sleep_for(std::chrono::milliseconds(hooks_.controlActDelayMs));
@@ -563,7 +597,7 @@ void Gateway::queueControl(const std::string& type, std::shared_ptr<TeaportCall>
     }
     // A control that was not queued releases its call here, outside controlMtx_.
     if (refused)
-        fprintf(stderr, "[gw] %s for call %s: %s%s%s; ignored\n", type.c_str(), id.c_str(),
+        fprintf(stderr, "[gw] %s for call %s: %s%s%s; ignored\n", type.c_str(), logWord(id).c_str(),
                 refused, err[0] ? ": " : "", err);
 }
 
@@ -628,11 +662,45 @@ void Gateway::runControls() {
                     pj_thread_get_name(pj_thread_this()), pj_thread_get_name(sip));
         // Holds the call through the DISCONNECTED callback that pjsua runs synchronously
         // inside a hangup; releasing it afterwards may retire it (deleted by the reaper).
-        const bool acted = c.type == "call.answer" ? c.call->answerCall() : c.call->hangupCall();
-        if (!acted)
+        const TeaportCall::Act act =
+            c.type == "call.answer" ? c.call->answerCall() : c.call->hangupCall();
+        if (act == TeaportCall::Act::Ended)
             uds_.sendError("no_such_call", c.type + " for call " + c.call->callId() +
                                                ", which has ended: ignored");
+        else if (act == TeaportCall::Act::Failed)
+            uds_.sendError("call_failed", c.type + " for call " + c.call->callId() +
+                                              " failed; the gateway's log says why");
     }
+}
+
+void Gateway::onLimitTimer(void* gw) {
+    auto* self = static_cast<Gateway*>(gw);
+    self->runLimits();
+    self->runControls();  // any whose timer fired nested in the hangup (see runControls)
+}
+
+void Gateway::scheduleLimits() {
+    const pj_status_t st = pjsua_schedule_timer2(&Gateway::onLimitTimer, this, kLimitCheckMs);
+    if (st != PJ_SUCCESS)
+        fprintf(stderr, "[gw] WARNING: could not schedule the call limits (status=%d): they are "
+                        "off until a restart\n", st);
+}
+
+void Gateway::runLimits() {
+    // SIP worker. The same rules as a brain control (see runControls): one at a time under
+    // controlRunMtx_, so that closeControls waits it out, and none after that.
+    if (!tlRunningControls) {
+        RunningControlsScope nested;
+        std::lock_guard<std::mutex> running(controlRunMtx_);
+        {
+            std::lock_guard<std::mutex> lk(controlMtx_);
+            if (controlsClosed_) return;
+        }
+        // A reference of our own holds the call through the DISCONNECTED callback that pjsua
+        // runs inside the hangup.
+        if (std::shared_ptr<TeaportCall> c = activeCall()) c->checkLimits();
+    }
+    scheduleLimits();
 }
 
 void Gateway::closeControls() {
@@ -647,7 +715,7 @@ void Gateway::closeControls() {
     { std::lock_guard<std::mutex> running(controlRunMtx_); }
     for (const Control& c : dropped)
         fprintf(stderr, "[gw] %s for call %s: the gateway is stopping; dropped\n",
-                c.type.c_str(), c.call->callId().c_str());
+                c.type.c_str(), logWord(c.call->callId()).c_str());
     // `dropped` releases its calls here, on main: retired, and deleted by
     // ~TeaportAccount or by run() before libDestroy.
 }
@@ -659,6 +727,7 @@ int Gateway::run() {
         pj::EpConfig epCfg;
         epCfg.logConfig.level = cfg_.logLevel;
         epCfg.logConfig.consoleLevel = cfg_.appLogLevel;
+        epCfg.logConfig.writer = new PjsuaLog;  // the endpoint deletes it
         epCfg.uaConfig.userAgent = "teaport-sip";
         // One SIP worker thread (pjsua's default, set here because it is load-bearing):
         // brain controls run on pjsua's timer and rely on the thread that runs them being
@@ -746,6 +815,10 @@ int Gateway::run() {
                             "call transfers would be followed",
                             __FILE__, __LINE__);
 
+        if (cfg_.rtpSource == "any")
+            fprintf(stderr, "[rtp] rtp_source = any: a call's audio is taken from any address, "
+                            "and ours is sent to where it comes from\n");
+
         // SIP UDP transport.
         pj::TransportConfig tcfg;
         tcfg.port = static_cast<unsigned>(cfg_.sipPort);
@@ -781,6 +854,10 @@ int Gateway::run() {
             onWatchdogTimer(this);
             fprintf(stderr, "[gw] systemd watchdog: every %u ms, from the SIP worker\n", watchdogMs_);
         }
+        if (cfg_.ringTimeout || cfg_.mediaTimeout || cfg_.maxCallTime) scheduleLimits();
+        fprintf(stderr, "[gw] call limits (0: none): ring_timeout=%d media_timeout=%d "
+                        "max_call_time=%d\n",
+                cfg_.ringTimeout, cfg_.mediaTimeout, cfg_.maxCallTime);
         // The socket is bound and listening and the accept thread is running, so a
         // brain that connects from here on is served. That is what the brain unit's
         // After= needs to mean under Type=notify. Registration is deliberately NOT
@@ -854,10 +931,13 @@ int Gateway::run() {
         fprintf(stderr, "[gw] PJSUA2 error: %s\n", e.info().c_str());
         // The UDS thread may already be up (a throw from account creation lands here
         // after uds_.start()). Stop it, and the bridge writer that feeds it, before
-        // pjsua goes away under the thread it registered with pjlib.
+        // pjsua goes away under the thread it registered with pjlib; and delete the account
+        // while pjsua is up. In the order of the normal teardown.
+        closeControls();
+        regFailover_.stop();
+        account_.reset();
         bridge_.stop();
         uds_.stop();
-        closeControls();       // as the normal teardown
         deleteRetiredCalls();  // none can exist yet on this path; as the normal teardown
         try {
             ep_.libDestroy();

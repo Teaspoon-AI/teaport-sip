@@ -10,6 +10,8 @@
 #include "gateway.h"
 #include "ipc/json_util.h"
 #include "ipc/protocol.h"
+#include "log_text.h"
+#include "rtp_source.h"
 #include "sdnotify.h"
 #include "transfer_refusal.h"
 
@@ -317,7 +319,7 @@ void TeaportCall::detachFromSlot() {
     static_cast<pj::Call&>(*this).*callSlotMember() = PJSUA_INVALID_ID;
 }
 
-bool TeaportCall::answerCall() {
+TeaportCall::Act TeaportCall::answerCall() {
     // A call that has ended no longer has a slot of its own: answering getId() could
     // answer whatever call pjsua has put there since. The same for
     // ringCall and hangupCall below. ownsSlot() also catches a call that ended without
@@ -341,18 +343,20 @@ bool TeaportCall::answerCall() {
     // looks for an account). In principle the slot can change hands there between the
     // check and the hangup; the worst that does is a 603 to an INVITE that is being
     // refused anyway.
-    if (disconnected_ || !ownsSlot()) return false;
-    if (answered_) return true;  // by auto_answer, or by an earlier call.answer
-    gw_.testHookControlAct("call.answer");  // a no-op unless the test hook is set
+    if (disconnected_ || !ownsSlot()) return Act::Ended;
+    if (answered_) return Act::Done;  // by auto_answer, or by an earlier call.answer
     pj::CallOpParam prm;
     prm.statusCode = PJSIP_SC_OK;  // 200
     try {
+        gw_.testHookControlAct("call.answer");  // a no-op unless a test hook is set
         answer(prm);
         answered_ = true;
+        answeredAt_ = heardAt_ = Clock::now();
     } catch (pj::Error& e) {
         fprintf(stderr, "[call] answer failed: %s\n", e.info().c_str());
+        return Act::Failed;
     }
-    return true;
+    return Act::Done;
 }
 
 void TeaportCall::ringCall() {
@@ -366,17 +370,74 @@ void TeaportCall::ringCall() {
     }
 }
 
-bool TeaportCall::hangupCall() {
-    if (disconnected_ || !ownsSlot()) return false;  // see answerCall
-    gw_.testHookControlAct("call.hangup");  // a no-op unless the test hook is set
+TeaportCall::Act TeaportCall::hangupCall(pjsip_status_code code) {
+    if (disconnected_ || !ownsSlot()) return Act::Ended;  // see answerCall
     pj::CallOpParam prm;
-    prm.statusCode = PJSIP_SC_DECLINE;  // 603 if not yet answered; BYE if up
+    prm.statusCode = code;  // if not yet answered; BYE if up
     try {
+        gw_.testHookControlAct("call.hangup");  // a no-op unless a test hook is set
         hangup(prm);
     } catch (pj::Error& e) {
         fprintf(stderr, "[call] hangup failed: %s\n", e.info().c_str());
+        return Act::Failed;
     }
-    return true;
+    return Act::Done;
+}
+
+bool TeaportCall::mediaHeard() {
+    pjsua_call_info ci;
+    if (pjsua_call_get_info(getId(), &ci) != PJ_SUCCESS) return false;
+    for (unsigned i = 0; i < ci.media_cnt; ++i) {
+        // The first active audio line, as in onCallMediaState.
+        const pjsua_call_media_info& m = ci.media[i];
+        if (m.type != PJMEDIA_TYPE_AUDIO) continue;
+        if (m.status == PJSUA_CALL_MEDIA_REMOTE_HOLD) return true;
+        if (m.status != PJSUA_CALL_MEDIA_ACTIVE) continue;
+        pjsua_stream_stat st;
+        if (pjsua_call_get_stream_stat(getId(), m.index, &st) != PJ_SUCCESS) return false;
+        // rx.pkt: every RTP packet, comfort noise and DTMF included. tx.update_cnt: the
+        // RTCP reports on what we send. (pjmedia does not count an RTCP packet without a
+        // report block, which an end sends only while it hears nothing from us; with the
+        // usual codecs we send at least every 5 s, silence or not.) Both start again from 0
+        // when a re-INVITE changes the media, so look for a change, not for more.
+        const unsigned count = st.rtcp.rx.pkt + st.rtcp.tx.update_cnt;
+        const bool heard = count != 0 && count != heardCount_;
+        heardCount_ = count;
+        return heard;
+    }
+    return false;
+}
+
+void TeaportCall::checkLimits() {
+    // On the SIP worker, like a brain's control, so neither the caller's CANCEL or BYE nor
+    // a brain's answer can come between the checks here and the hangup, and the slot is
+    // still this call's (see answerCall).
+    if (disconnected_ || !ownsSlot()) return;
+    const Config& cfg = gw_.config();
+    const Clock::time_point now = Clock::now();
+    const auto over = [now](Clock::time_point since, int limit) {
+        return limit > 0 && now - since >= std::chrono::seconds(limit);
+    };
+    if (!answered_) {
+        if (!over(arrivedAt_, cfg.ringTimeout)) return;
+        fprintf(stderr, "[call] %s refused (480): not answered within %d s (ring_timeout)\n",
+                logWord(callId_).c_str(), cfg.ringTimeout);
+        hangupCall(PJSIP_SC_TEMPORARILY_UNAVAILABLE);
+        return;
+    }
+    // A caller who never ACKs our 200 needs no limit here: pjsip gives up on the ACK after
+    // 32 s and sends the BYE itself, and the call ends with the answer to it, or 32 s later
+    // without one.
+    if (cfg.mediaTimeout > 0 && mediaHeard()) heardAt_ = now;
+    if (over(answeredAt_, cfg.maxCallTime))
+        fprintf(stderr, "[call] %s hung up: it has lasted %d s (max_call_time)\n",
+                logWord(callId_).c_str(), cfg.maxCallTime);
+    else if (over(heardAt_, cfg.mediaTimeout))
+        fprintf(stderr, "[call] %s hung up: no RTP or RTCP from the caller for %d s "
+                        "(media_timeout)\n", logWord(callId_).c_str(), cfg.mediaTimeout);
+    else
+        return;
+    hangupCall();
 }
 
 void TeaportCall::onCallState(pj::OnCallStateParam& prm) {
@@ -395,7 +456,7 @@ void TeaportCall::onCallState(pj::OnCallStateParam& prm) {
     }
     if (callId_.empty()) callId_ = ci.callIdString;
 
-    fprintf(stderr, "[call] %s state=%s (%s)\n", callId_.c_str(),
+    fprintf(stderr, "[call] %s state=%s (%s)\n", logWord(callId_).c_str(),
             invStateName(ci.state), ci.stateText.c_str());
 
     // First, so that the brain's audio for this call is refused once it has been told.
@@ -404,6 +465,12 @@ void TeaportCall::onCallState(pj::OnCallStateParam& prm) {
 
     if (ci.state == PJSIP_INV_STATE_DISCONNECTED) {
         disconnected_ = true;
+        {
+            std::lock_guard<std::mutex> lk(dtmfMtx_);
+            if (dtmfDropped_)
+                fprintf(stderr, "[call] %s sent DTMF digits too fast: %lu dropped\n",
+                        logWord(callId_).c_str(), dtmfDropped_);
+        }
         gw_.testHookDisconnect();  // a no-op unless the test hook is set
         if (tap_) { tap_->stopAec(); tap_->stopCapture(); }
         gw_.clearActiveCall(this);
@@ -427,7 +494,9 @@ void TeaportCall::onCallMediaState(pj::OnCallMediaStateParam& prm) {
             break;
         }
     } catch (pj::Error& e) {
+        // Unknown, so leave the audio as it is rather than mute it.
         fprintf(stderr, "[call] getInfo failed: %s\n", e.info().c_str());
+        return;
     }
     if (tap_ && !sending) tap_->setSending(false);
 
@@ -470,7 +539,7 @@ void TeaportCall::onCallMediaState(pj::OnCallMediaStateParam& prm) {
         return;
     }
     tap_->setSending(sending);
-    fprintf(stderr, "[call] %s media %s (16 kHz)%s\n", callId_.c_str(),
+    fprintf(stderr, "[call] %s media %s (16 kHz)%s\n", logWord(callId_).c_str(),
             first ? "active, tap wired" : "updated, tap rewired",
             sending ? "" : "; on hold, the brain's audio waits");
     if (first) {
@@ -481,9 +550,33 @@ void TeaportCall::onCallMediaState(pj::OnCallMediaStateParam& prm) {
     }
 }
 
+bool TeaportCall::admitDtmf() {
+    std::lock_guard<std::mutex> lk(dtmfMtx_);
+    const Clock::time_point now = Clock::now();
+    const double passed = std::chrono::duration<double>(now - dtmfAt_).count();
+    dtmfTokens_ = std::min(kDtmfBurst, dtmfTokens_ + passed * kDtmfPerSecond);
+    dtmfAt_ = now;
+    if (dtmfTokens_ < 1) {
+        if (!dtmfDropped_++)
+            fprintf(stderr, "[call] %s sends DTMF digits too fast: those beyond %.0f a second are "
+                            "dropped, and counted when the call ends\n",
+                    logWord(callId_).c_str(), kDtmfPerSecond);
+        return false;
+    }
+    dtmfTokens_ -= 1;
+    return true;
+}
+
 void TeaportCall::onDtmfDigit(pj::OnDtmfDigitParam& prm) {
-    fprintf(stderr, "[call] %s DTMF '%s'\n", callId_.c_str(), prm.digit.c_str());
+    if (disconnected_ || !admitDtmf()) return;
+    fprintf(stderr, "[call] %s DTMF '%s'\n", logWord(callId_).c_str(),
+            logWord(prm.digit, 8).c_str());
     gw_.sendDtmf(callId_, prm.digit);
+}
+
+void TeaportCall::onCreateMediaTransport(pj::OnCreateMediaTransportParam& prm) {
+    if (gw_.config().rtpSource == "any") return;  // pjmedia's own: learns the address
+    prm.mediaTp = filterRtpSource(static_cast<pjmedia_transport*>(prm.mediaTp), callId_);
 }
 
 void TeaportCall::onCallTransferRequest(pj::OnCallTransferRequestParam& prm) {
@@ -533,7 +626,12 @@ TeaportAccount::~TeaportAccount() {
     //    so that nothing at all can escape a destructor.
     for (const auto& c : calls_) {
         try {
-            if (c->ownsSlot() && c->isActive()) c->hangupCall();
+            // Not isActive(): it reads the call without pjsua's lock, while the SIP worker
+            // may be freeing it.
+            pjsua_call_info ci;
+            if (c->ownsSlot() && pjsua_call_get_info(c->getId(), &ci) == PJ_SUCCESS &&
+                ci.state != PJSIP_INV_STATE_DISCONNECTED)
+                c->hangupCall();
         } catch (...) {
             fprintf(stderr, "[call] hangup at shutdown failed; deleting the call anyway\n");
         }
@@ -567,12 +665,12 @@ void TeaportAccount::onRegState(pj::OnRegStateParam& prm) {
     pj::AccountInfo ai = getInfo();
     fprintf(stderr, "[reg] %s code=%d %s\n",
             ai.regIsActive ? "REGISTERED" : "unregistered", prm.code,
-            prm.reason.c_str());
+            logText(prm.reason).c_str());
     // `systemctl status` shows it: the unit is active whether the line is registered or not.
     if (!gw_.stopping())
         sdNotify((ai.regIsActive ? std::string("STATUS=Registered")
                                  : "STATUS=NOT registered: " + std::to_string(prm.code) +
-                                       " " + prm.reason).c_str());
+                                       " " + logText(prm.reason)).c_str());
     gw_.registrarFailover().onRegState(prm, ai.regIsActive, ai.id);
 }
 
@@ -591,7 +689,8 @@ void TeaportAccount::refuseWhileStopping(int callId) {
     pj_status_t st = pjsua_call_hangup(callId, PJSIP_SC_SERVICE_UNAVAILABLE, &reason, nullptr);
     fprintf(stderr, "[call] refusing incoming call %s from %s: the gateway is shutting "
                     "down (503%s)\n",
-            cid.c_str(), from.c_str(), st == PJ_SUCCESS ? "" : ", but the hangup failed");
+            logWord(cid).c_str(), logText(from, 256).c_str(),
+            st == PJ_SUCCESS ? "" : ", but the hangup failed");
 }
 
 void TeaportAccount::refuseBusy(int callId) {
@@ -605,7 +704,7 @@ void TeaportAccount::refuseBusy(int callId) {
     pj_status_t st = pjsua_call_hangup(callId, PJSIP_SC_BUSY_HERE, &reason, nullptr);
     fprintf(stderr, "[call] refusing incoming call %s: another call is in progress "
                     "(486%s)\n",
-            cid.c_str(), st == PJ_SUCCESS ? "" : ", but the hangup failed");
+            logWord(cid).c_str(), st == PJ_SUCCESS ? "" : ", but the hangup failed");
 }
 
 void TeaportAccount::onAuthChallenge(pj::OnAuthChallengeParam& prm) {
@@ -619,6 +718,8 @@ void TeaportAccount::onIncomingCall(pj::OnIncomingCallParam& iprm) {
     // credentials, and nothing in it may answer a challenge with them (see
     // trunk_auth.h). Nothing has been sent in the dialog but pjsua's 100 Trying.
     gw_.trunkAuth().clearCallCredentials(iprm.callId);
+    gw_.trunkAuth().noteInvite(iprm.callId,
+                                static_cast<const pjsip_rx_data*>(iprm.rdata.pjRxData));
     //
     // The two refusals below are made before pjsua sees the INVITE, by the INVITE screen
     // (invite_screen.h): by the time pjsua calls this, it has given the
@@ -656,7 +757,7 @@ void TeaportAccount::onIncomingCall(pj::OnIncomingCallParam& iprm) {
             fprintf(stderr, "[call] active call %s left pjsua slot %d without a disconnect "
                             "the gateway saw, and another call holds the slot now; "
                             "taking this call\n",
-                    cur->callId().c_str(), cur->getId());
+                    logWord(cur->callId()).c_str(), cur->getId());
     }
     reapFinishedCalls();
     gw_.noteSipThread();  // for runControls' thread check
@@ -677,7 +778,8 @@ void TeaportAccount::onIncomingCall(pj::OnIncomingCallParam& iprm) {
     }
 
     fprintf(stderr, "[call] incoming from %s -> %s (id=%s)\n",
-            ci.remoteUri.c_str(), ci.localUri.c_str(), ci.callIdString.c_str());
+            logText(ci.remoteUri, 256).c_str(), logText(ci.localUri, 256).c_str(),
+            logWord(ci.callIdString).c_str());
 
     // The id first, THEN the active call: the brain-socket thread reads the active
     // call's id (Gateway::callFor), and must never see it half written.

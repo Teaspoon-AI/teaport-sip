@@ -40,6 +40,12 @@ scanner or a trunk's retry storm is enough. Three rounds, each on a fresh gatewa
                         a refused INVITE's exact bytes from another source port, are new
                         transactions and must ring once the line is idle.
 
+  bad-offers            100 INVITEs whose offer does not parse, names no media or is not
+                        SDP: 400 or 415 each, and the next caller rings at once. They used
+                        to spend the cap, so that eight of them a second kept everyone out.
+  one-source            INVITEs from 127.0.0.2 that pjsua refuses (420), until that address
+                        gets 503: a caller from 127.0.0.1 still rings.
+
 Every INVITE without a response is retransmitted (0.5, 1, 2 s, like a UAC's Timer A),
 and so are the churns' CANCELs and BYEs, so a datagram lost to a full socket buffer does
 not fail a round. Each gateway must stay
@@ -614,6 +620,75 @@ def cache_keys_round(args, work, check):
         check(f"{label}: the gateway exited 0 on SIGTERM", rc == 0, rc)
 
 
+def rings_at_once(gw, brain, check, label):
+    u = Uac(gw.target)
+    u.invite()
+    r = u.until(lambda m: status(m) == 180 or final(m), 3, [])
+    check(f"{label}: then the next caller rings, at once", status(r) == 180, r and r[0])
+    check(f"{label}: the brain hears of that caller only",
+          brain.wait(lambda m: m.get("call_id") == u.call_id, 3) is not None
+          and incoming_ids(brain) == {u.call_id}, incoming_ids(brain))
+
+
+def bad_offers_round(gw, brain, check, label):
+    ok = Uac(gw.target).sdp()
+    kinds = (("application/sdp", "not sdp at all\n", 400),
+             ("application/sdp", ok[:ok.index("m=")], 400),
+             ("application/sdp", ok.replace("c=IN IP4 127.0.0.1\r\n", ""), 400),
+             ("text/plain", "hello", 415))
+    wrong, accept = [], True
+    for i in range(100):
+        ctype, body, want = kinds[i % len(kinds)]
+        u = Uac(gw.target)
+        u.send(u.head("INVITE", 1) + f"Content-Type: {ctype}\r\n"
+               f"Content-Length: {len(body)}\r\n\r\n{body}")
+        r = u.until(final, 3, [])
+        if status(r) != want:
+            wrong.append((i % len(kinds), r and r[0]))
+        elif want == 415:
+            accept = accept and "application/sdp" in h(r[1], "accept")
+        u.sock.close()
+    check(f"{label}: every bad offer gets its 400 or 415", not wrong, wrong[:4])
+    check(f"{label}: a 415 names application/sdp in Accept", accept)
+    rings_at_once(gw, brain, check, label)
+    log_checks(gw, check, label, 1)
+
+
+def one_source_round(gw, brain, check, label):
+    codes = []
+    for _ in range(cap_of(gw.text())[0] + 4):
+        u = Uac(gw.target)
+        u.sock.close()
+        u.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        u.sock.bind(("127.0.0.2", 0))
+        u.port = u.sock.getsockname()[1]
+        body = u.sdp()
+        u.send(u.head("INVITE", 1) + "Require: nothing-we-know\r\nContent-Type: application/sdp\r\n"
+               f"Content-Length: {len(body)}\r\n\r\n{body}")
+        codes.append(status(u.until(final, 3, [])))
+        u.sock.close()
+    check(f"{label}: 127.0.0.2 gets half the cap, then 503",
+          codes == [420] * 8 + [503] * (len(codes) - 8), codes)
+    rings_at_once(gw, brain, check, label)
+
+
+def simple_round(args, work, check, label, body):
+    gw = Gateway(args.binary, work, label, args.port, {})
+    if not check(f"{label}: gateway up", os.path.exists(gw.sock)):
+        gw.stop()
+        return
+    brain = Brain(gw.sock)
+    brain.wait(lambda m: m.get("type") == "hello", 5)
+    try:
+        body(gw, brain, check, label)
+        check(f"{label}: the gateway is still up", gw.alive())
+    finally:
+        brain.close()
+        rc, san = gw.stop()
+        check(f"{label}: no sanitizer report", not san, san)
+        check(f"{label}: the gateway exited 0 on SIGTERM", rc == 0, rc)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-b", "--binary", default="build/teaport-sip")
@@ -638,6 +713,8 @@ def main():
         ("retrans-idle", lambda: retrans_idle_round(args, work, check)),
         ("retrans-window", lambda: retrans_window_round(args, work, check)),
         ("cache-keys", lambda: cache_keys_round(args, work, check)),
+        ("bad-offers", lambda: simple_round(args, work, check, "bad-offers", bad_offers_round)),
+        ("one-source", lambda: simple_round(args, work, check, "one-source", one_source_round)),
     ]
     only = set(args.only.split(",")) if args.only else None
     for name, fn in rounds:

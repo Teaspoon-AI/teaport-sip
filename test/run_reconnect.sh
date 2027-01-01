@@ -132,7 +132,7 @@ killbrain() {  # $1 = pid, $2 = name
 uac() {  # $1 = call seconds, $2 = quit after, $3 = log name, $4 = rec file
   # Line-buffered, so the log survives the SIGKILL phase 5 ends it with.
   (sleep "$2"; echo q) | stdbuf -oL -eL "$PJSUA" \
-      --null-audio --clock-rate 16000 --local-port "$UAC_PORT" --no-tcp \
+      --null-audio --clock-rate 16000 --local-port "$UAC_PORT" --no-tcp --bound-addr 127.0.0.1 \
       --dis-codec opus --dis-codec speex --dis-codec G722 --dis-codec iLBC \
       --dis-codec GSM --play-file "$TONE" --auto-play \
       --rec-file "$4" --auto-rec --duration "$1" --app-log-level 3 \

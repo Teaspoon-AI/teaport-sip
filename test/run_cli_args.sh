@@ -99,6 +99,8 @@ acl badprefix  'sip_source_allow = 192.0.2.0/x'
 acl mapped     'sip_source_allow = ::ffff:192.0.2.7'
 acl second     'sip_source_allow = 192.0.2.7, 198.51.100.0/24 garbage'
 acl nothing    'sip_source_filter = enforce'
+acl rtp-bad    'rtp_source = learn'
+acl rtp-good   'rtp_source = ANY'
 acl zeros      'sip_source_allow = 192.0.2.7/0032, 198.51.100.0/024'
 acl good       "$(printf 'sip_source_filter = ENFORCE\nsip_source_allow = 192.0.2.7, 198.51.100.0/24\nsip_source_allow = 2001:db8::/32 203.0.113.9')"
 printf 'sip_port = 5099\nregister = true\nregistrar_uri = sip:example.invalid\nuds_path = %s\nsip_source_filter = enforce\n' "$u" >"$work/acl-registrar.conf"
@@ -156,10 +158,17 @@ absent no-key-echo   'c2VjcmV0'
 # numbers are whole numbers in range, and a '#' inside a value is part of it
 num() { printf 'sip_port = 5099\nregister = false\nuds_path = %s\n%s\n' "$u" "$2" >"$work/num-$1.conf"; }
 num suffix 'reg_timeout = 5m'; num negative 'aec_tail_ms = -1'; num level 'log_level = 9'
+num limits "$(printf 'ring_timeout = 0\nmedia_timeout = 0\nmax_call_time = 0')"
+num ring 'ring_timeout = -1'; num media 'media_timeout = 60s'; num maxcall 'max_call_time = 100000'
 num comment 'reg_timeout = 60   # seconds'; num hash 'sip_source_filter = off#x'
 check num-suffix     78 'reg_timeout must be a number in 1\.\.86400 \(got "5m"\)' --check-config "$work/num-suffix.conf"
 check num-negative   78 'aec_tail_ms must be a number'  --check-config "$work/num-negative.conf"
 check num-level      78 'log_level must be a number in 0\.\.6' --check-config "$work/num-level.conf"
+check num-limits     0  'OK \(--check-config: not starting\)' --check-config "$work/num-limits.conf"
+absent num-limits-known 'unknown key'
+check num-ring       78 'ring_timeout must be a number in 0\.\.86400' --check-config "$work/num-ring.conf"
+check num-media      78 'media_timeout must be a number in 0\.\.86400' --check-config "$work/num-media.conf"
+check num-maxcall    78 'max_call_time must be a number in 0\.\.86400' --check-config "$work/num-maxcall.conf"
 check num-comment    0  'OK \(--check-config: not starting\)' --check-config "$work/num-comment.conf"
 check hash-in-value  78 'sip_source_filter = "off#x" is not one of' --check-config "$work/num-hash.conf"
 # registration that could never work is refused, or at least said
@@ -221,6 +230,8 @@ check acl-good       0  'OK \(--check-config: not starting\)' --check-config "$w
 absent acl-good-no-warning '[config]'
 check acl-zeros      0  'OK \(--check-config: not starting\)' --check-config "$work/acl-zeros.conf"
 check acl-registrar  0  'OK \(--check-config: not starting\)' --check-config "$work/acl-registrar.conf"
+check rtp-source     78 'rtp_source = "learn" is not one of sdp, any' --check-config "$work/acl-rtp-bad.conf"
+check rtp-source-any 0  'OK' --check-config "$work/acl-rtp-good.conf"
 check acl-not-start  78 'sip_source_filter = "block" is not one of' "$work/acl-mode.conf"
 # --check-config: validates, never starts
 check check-good     0  'OK \(--check-config: not starting\)' --check-config "$good"
@@ -251,17 +262,20 @@ python3 -c "$serve" "$work/live.sock" 60 >"$work/live.up" & live=$!
 for _ in $(seq 50); do [ -s "$work/live.up" ] && break; sleep 0.1; done
 socket_case uds-in-use 'is in use by another process'           "$work/live.sock"
 kill "$live"; wait "$live" 2>/dev/null
-# live.sock is now a stale socket: the gateway replaces it, and no other user may connect.
+# live.sock is now a stale socket: the gateway replaces it, and no other user may connect,
+# the group's included, whatever the umask. The second round finds the first one's socket gone.
 printf 'sip_port = 5099\nbind_addr = 127.0.0.1\nregister = false\nuds_path = %s\n' "$work/live.sock" >"$work/stale.conf"
-(umask 000; exec "$bin" "$work/stale.conf") >"$work/stale.out" 2>&1 & gw=$!
+for mask in 000 002; do
+(umask "$mask"; exec "$bin" "$work/stale.conf") >"$work/stale.out" 2>&1 & gw=$!
 for _ in $(seq 100); do grep -q 'listening on' "$work/stale.out" && break; sleep 0.1; done
 why=""
 grep -q 'listening on' "$work/stale.out" || why="the gateway did not start"
 mode="$(stat -c %a "$work/live.sock" 2>/dev/null)"
-[ -n "$why" ] || [ "$mode" = 770 ] || why="socket mode $mode, expected 770 under umask 000"
+[ -n "$why" ] || [ "$mode" = 600 ] || why="socket mode $mode, expected 600 under umask $mask"
 kill "$gw" 2>/dev/null; wait "$gw"; rc=$?
 [ -n "$why" ] || [ "$rc" = 0 ] || why="exit $rc on SIGTERM"
-report uds-stale-replaced "$why"
+last="$work/stale.out"; report "uds-owner-only-umask-$mask" "$why"
+done
 
 echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]

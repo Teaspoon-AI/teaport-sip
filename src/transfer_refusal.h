@@ -65,7 +65,7 @@ bool installTransferRefusal();
 // One line per refusal (`what` and the request's Call-ID, never its From or Refer-To,
 // which are the sender's to choose), at most a few a second; the rest are counted, and
 // summed up in one line a second later. `target`: the request named a transfer target.
-// These lines only: at log_level 4 and up (the built-in default),
+// These lines only: at log_level 4 and up,
 // pjsip's own message logger writes every request it receives in full, From and
 // Refer-To included.
 void logTransferRefusal(const char* what, const std::string& callId, bool target);

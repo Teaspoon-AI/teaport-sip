@@ -8,6 +8,8 @@
 
 #include <pjsua-lib/pjsua.h>  // pjsua_get_pjsip_endpt, pjsua_schedule_timer2
 
+#include "log_text.h"
+
 namespace teaport {
 
 namespace {
@@ -15,20 +17,8 @@ namespace {
 SourceAllowlist* g_allow = nullptr;
 pjsip_module     g_module = {};
 
-// The method as the log may show it: printable ASCII, at most 24 characters. It is
-// whatever the sender put in the request line.
-std::string methodText(const pjsip_method& m) {
-    std::string out;
-    for (pj_ssize_t i = 0; i < m.name.slen; ++i) {
-        if (out.size() == 24) {
-            out += "...";
-            break;
-        }
-        const char c = m.name.ptr[i];
-        out += (c >= 0x21 && c <= 0x7e) ? c : '?';
-    }
-    return out.empty() ? std::string("(none)") : out;
-}
+// The method as the log may show it. It is whatever the sender put in the request line.
+std::string methodText(const pjsip_method& m) { return logWord(m.name, 24); }
 
 // The SIP methods of RFC 3261 and its extensions (3262, 3265/6665, 3311, 3428, 3515,
 // 3903, 6086). Method names are case-sensitive.
@@ -45,10 +35,6 @@ std::string sourceText(const pjsip_rx_data* rdata) {
     const bool v6 = rdata->pkt_info.src_addr.addr.sa_family == pj_AF_INET6();
     return (v6 ? "[" : "") + std::string(rdata->pkt_info.src_name) + (v6 ? "]:" : ":") +
            std::to_string(rdata->pkt_info.src_port);
-}
-
-std::string pjToStd(const pj_str_t& s) {
-    return std::string(s.ptr, s.slen > 0 ? static_cast<size_t>(s.slen) : 0);
 }
 
 }  // namespace
@@ -109,12 +95,12 @@ bool SourceAllowlist::install(const Config& cfg, unsigned learnedTtlMs) {
     // (trunk_auth.h) asks it which addresses are the trunk's.
     active_ = true;
 
-    // Off: the module only learns where each REGISTER goes (onTxRequest); it never sees a
-    // request that comes in.
+    // Off: the module learns where each REGISTER goes (onTxRequest), and of a request that
+    // comes in it only clears the Via maddr (check).
     g_module.name = pj_str(const_cast<char*>("mod-teaport-source-allowlist"));
     g_module.id = -1;
     g_module.priority = PJSIP_MOD_PRIORITY_TRANSPORT_LAYER - 2;
-    g_module.on_rx_request = mode_ == Mode::kOff ? nullptr : &SourceAllowlist::onRxRequest;
+    g_module.on_rx_request = &SourceAllowlist::onRxRequest;
     g_module.on_tx_request = &SourceAllowlist::onTxRequest;
     g_allow = this;
     const pj_status_t st = pjsip_endpt_register_module(pjsua_get_pjsip_endpt(), &g_module);
@@ -127,9 +113,9 @@ bool SourceAllowlist::install(const Config& cfg, unsigned learnedTtlMs) {
             return false;
         }
         fprintf(stderr, "[acl] WARNING: could not register the source allowlist module (%s); "
-                        "%sthe trunk's addresses are learned from DNS only, not from where "
+                        "%sa Via maddr is followed, and the trunk's addresses are learned from DNS only, not from where "
                         "each REGISTER goes\n", err,
-                mode_ == Mode::kLog ? "nothing is logged, and " : "");
+                mode_ == Mode::kLog ? "nothing is logged, " : "");
         return true;
     }
 
@@ -232,7 +218,7 @@ void SourceAllowlist::learnRegistrar(const std::string& host, const pjsip_server
         char buf[PJ_INET6_ADDRSTRLEN];
         pj_sockaddr_print(&a.entry[i].addr, buf, sizeof(buf), 0);
         l.text = buf;
-        l.name = a.entry[i].name.slen > 0 ? pjToStd(a.entry[i].name) : host;
+        l.name = a.entry[i].name.slen > 0 ? logText(a.entry[i].name, 255) : host;  // from DNS
         found.push_back(std::move(l));
     }
     if (found.empty()) return;
@@ -377,12 +363,16 @@ bool SourceAllowlist::isTrunk(const pj_sockaddr& sa, std::string* match) {
 }
 
 pj_bool_t SourceAllowlist::check(pjsip_rx_data* rdata) {
+    pjsip_via_hdr* via = rdata->msg_info.via;  // pjsip_tpmgr_receive_packet requires one
+    const bool maddr = via && via->maddr_param.slen > 0;
+    if (mode_ == Mode::kOff) {
+        if (maddr) via->maddr_param.slen = 0;  // as below
+        return PJ_FALSE;
+    }
     Addr src;
     const bool known = toAddr(rdata->pkt_info.src_addr, src);
     const bool enforce = mode_ == Mode::kEnforce;
     const std::string method = methodText(rdata->msg_info.msg->line.req.method);
-    pjsip_via_hdr* via = rdata->msg_info.via;  // pjsip_tpmgr_receive_packet requires one
-    const bool maddr = enforce && via && via->maddr_param.slen > 0;
 
     bool allowed = false, arm = false;
     std::string line;
@@ -404,7 +394,8 @@ pj_bool_t SourceAllowlist::check(pjsip_rx_data* rdata) {
         std::string addrKey(reinterpret_cast<const char*>(src.bytes), sizeof(src.bytes));
         addrKey += static_cast<char>(src.family);
         addrKey += allowed ? '+' : '-';
-        const std::string key = addrKey + (maddr && allowed ? "maddr " : "") + method;
+        const std::string key =
+            addrKey + (maddr && (allowed || !enforce) ? "maddr " : "") + method;
         bool own = false;
         if (!logged_.count(key)) {
             auto it = addrLines_.find(addrKey);
@@ -428,14 +419,16 @@ pj_bool_t SourceAllowlist::check(pjsip_rx_data* rdata) {
                 own = true;
             }
         }
+        const char* const cleared =
+            maddr ? "; its Via maddr is ignored: the responses go to the source" : "";
         if (own && allowed) {
             line = "[acl] " + method + " from " + sourceText(rdata) + ": on the allowlist (" +
-                   match + ")" +
-                   (maddr ? "; its Via maddr is ignored: the responses go to the source" : "");
+                   match + ")" + cleared;
         } else if (own) {
             line = "[acl] " + method + " from " + sourceText(rdata) +
-                   (enforce ? ": not on the allowlist; dropped, nothing sent"
-                            : ": NOT on the allowlist; accepted (sip_source_filter = log)");
+                   (enforce ? std::string(": not on the allowlist; dropped, nothing sent")
+                            : ": NOT on the allowlist; accepted (sip_source_filter = log)" +
+                                  std::string(cleared));
         }
         if (!allowed) {
             const std::string a(rdata->pkt_info.src_name);
@@ -465,11 +458,11 @@ pj_bool_t SourceAllowlist::check(pjsip_rx_data* rdata) {
         // after this one ever sees the request, and nothing is sent.
         return PJ_TRUE;
     }
-    if (maddr && allowed) {
-        // Accepted in enforce mode, but its responses must go where the packet came from,
-        // not where its top Via's maddr says: a request forged from a trunk address would
-        // otherwise have every answer, To-tag included, sent to the forger (source_
-        // allowlist.h). With no maddr, pjsip_get_response_addr (sip_util.c)
+    if (maddr) {
+        // Accepted, but its responses must go where the packet came from, not where its top
+        // Via's maddr says: anyone could otherwise have the gateway send to an address of
+        // their choice, and a request forged from a trunk address would have every answer,
+        // To-tag included, sent to the forger (source_allowlist.h). With no maddr, pjsip_get_response_addr (sip_util.c)
         // answers to the received address (always the packet's source, set by
         // pjsip_tpmgr_receive_packet) at rport, or at the sent-by port. Every module after
         // this one, the transaction layer's response address included, sees the cleared

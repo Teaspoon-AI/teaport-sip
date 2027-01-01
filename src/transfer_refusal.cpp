@@ -7,6 +7,8 @@
 
 #include <pjsua-lib/pjsua.h>
 
+#include "log_text.h"
+
 namespace teaport {
 
 namespace {
@@ -40,14 +42,6 @@ void onLogTimer(pj_timer_heap_t*, pj_timer_entry*) {
         fprintf(stderr, "[xfer] %u more requests (call transfers, subscriptions) refused %d "
                         "in the last second, not logged one by one\n",
                 n, kTransferRefusal);
-}
-
-// Printable ASCII only, and not too much of it: the sender chose the Call-ID.
-std::string printable(const std::string& s) {
-    std::string out;
-    for (char c : s.substr(0, 96)) out += (c >= 0x20 && c < 0x7f) ? c : '?';
-    if (s.size() > 96) out += "...";
-    return out;
 }
 
 pj_bool_t onRxRequest(pjsip_rx_data* rdata) {
@@ -140,7 +134,7 @@ void logTransferRefusal(const char* what, const std::string& callId, bool target
         ++gLogged;
     }
     fprintf(stderr, "[xfer] %s refused %d, Call-ID %s%s\n", what, kTransferRefusal,
-            printable(callId).c_str(),
+            logWord(callId).c_str(),
             target ? " (a transfer target was given, not followed)" : "");
 }
 

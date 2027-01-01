@@ -107,6 +107,9 @@ jobs:
       - name: Command line, config and brain socket
         run: bash test/run_cli_args.sh -b build/teaport-sip
 
+      - name: What the deploy script takes for an idle line
+        run: bash test/deploy_idle_check.sh
+
       # Short holds: the race needs many teardowns, not long calls. 0.2 s is still enough for
       # the echo loop to return audio on a slow runner.
       - name: Teardown stress, the caller hangs up
@@ -126,6 +129,9 @@ jobs:
 
       - name: Ring before answer, one call at a time
         run: python3 test/ring_before_answer.py -b build/teaport-sip
+
+      - name: No call holds the line for good
+        run: python3 test/call_limits.py -b build/teaport-sip
 
       - name: Transfers, subscriptions and messages are refused
         run: python3 test/transfer_refused.py -b build/teaport-sip
@@ -150,6 +156,9 @@ jobs:
 
       - name: Media changes, hold and hostile offers
         run: python3 test/media_changes.py -b build/teaport-sip
+
+      - name: Call audio only from the address in the SDP
+        run: python3 test/rtp_source.py -b build/teaport-sip
 
       - name: The protocol, as an agent sees it
         run: python3 test/agent_protocol.py -b build/teaport-sip
