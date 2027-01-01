@@ -117,6 +117,7 @@ on. `message` is for people, and its wording may change.
 | `bad_message` | not one whole JSON object, or a field missing or of the wrong kind |
 | `unknown_type` | no such message |
 | `no_such_call` | the `call_id` is not the current call's. Normal when a call has just ended |
+| `call_failed` | `call.answer` or `call.hangup` was tried and failed. `call.state` still tells you if the call ends |
 | `wrong_proto` | your `hello` names another protocol version |
 | `wrong_stream` | audio for a stream that is not the current call's (told once, until the stream changes). Normal when a call has just ended |
 | `bad_audio` | an audio frame without a whole stream number, or with half a sample |
@@ -203,9 +204,10 @@ answered `486 Busy Here` by the gateway itself, and the brain hears nothing of i
 (no `call.incoming`). The call in progress is untouched.
 
 The same goes for the gateway's other refusals: `503 Service
-Unavailable` while it is shutting down, `503` for a new call once 16 calls were
-set up in the last second, or 8 from the same IP address (a flood, or a trunk's retry
-storm; no real line comes near it), `400` for an offer that is not valid SDP, `415` for a
+Unavailable` while it is shutting down, `503` for a new call once 16 audio or text
+streams were set up in the last second, or 8 from the same IP address (a flood, or a trunk's
+retry storm; no real line comes near it; an ordinary call is one stream, and an INVITE without
+an offer counts as two), `400` for an offer that is not valid SDP, `415` for a
 body that is not SDP, and `488 Not Acceptable Here` for an offer with more than two audio or text
 streams. Inside a call, re-INVITEs that arrive faster than that get `491`, and other requests beyond 20
 a second `503`; the call goes on. The brain hears of none of them. A call that is set up reaches the brain as

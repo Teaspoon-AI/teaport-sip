@@ -109,6 +109,8 @@ private:
     bool                    fullTold_ = false;
     std::thread             writer_;
     std::atomic<bool>       running_{false};
+    void wakeWriter();
+
     std::mutex              cvMtx_;
     std::condition_variable cv_;
 };
@@ -150,7 +152,8 @@ public:
     void testHookDisconnect();
     // TEAPORT_SIP_TEST_CONTROL_ACT_DELAY_MS (test_hooks.h): from TeaportCall::answerCall /
     // hangupCall, between the check that the call has not ended and the act, when they
-    // run for a brain control (on the SIP worker). A no-op without the hook.
+    // run for a brain control (on the SIP worker). With TEAPORT_SIP_TEST_FAIL_CONTROL it
+    // throws pj::Error, as the act can. A no-op without the hooks.
     void testHookControlAct(const char* type);
 
     // At shutdown, how long Gateway::run waits for the BYEs of the calls it hung up to be

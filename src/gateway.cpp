@@ -80,13 +80,20 @@ void MediaBridge::start() {
 
 void MediaBridge::stop() {
     if (!running_.exchange(false)) return;
-    cv_.notify_all();
+    wakeWriter();
     if (writer_.joinable()) writer_.join();
+}
+
+void MediaBridge::wakeWriter() {
+    // Call it after the change the writer is to see. The lock waits out a writer that has
+    // looked and is not asleep yet, which would miss the notification.
+    { std::lock_guard<std::mutex> lk(cvMtx_); }
+    cv_.notify_one();
 }
 
 void MediaBridge::pushCapture(uint32_t stream, const uint8_t* pcm, size_t len) {
     captureQ_.push(stream, pcm, len);
-    cv_.notify_one();
+    wakeWriter();
 }
 
 size_t MediaBridge::popPlayout(uint32_t stream, uint8_t* out, size_t cap) {
@@ -117,7 +124,7 @@ void MediaBridge::pushPlayout(uint32_t stream, const uint8_t* pcm, size_t len) {
 
 void MediaBridge::mark(uint32_t stream, const std::string& name) {
     switch (playout_.mark(stream, name)) {
-        case Playout::Mark::Ok:          cv_.notify_one(); break;
+        case Playout::Mark::Ok:          wakeWriter(); break;
         case Playout::Mark::WrongStream: break;  // the call ended just now
         case Playout::Mark::Full:
             uds_.sendError("too_many_marks", "100 marks are waiting; ignored '" + name + "'");
@@ -128,7 +135,7 @@ void MediaBridge::mark(uint32_t stream, const std::string& name) {
 void MediaBridge::clearPlayout(uint32_t stream) {
     playout_.clear(stream);
     fullTold_ = false;
-    cv_.notify_one();
+    wakeWriter();
 }
 
 MediaBridge::Flushed MediaBridge::reset() {
@@ -343,7 +350,7 @@ void Gateway::forgetCall(const std::string& callId) {
 }
 
 void Gateway::waitForHangups() {
-    // pjsua frees a call's slot (and counts it out of pjsua_call_get_count) only when its
+    // pjsua frees a call's slot only when its
     // INVITE session is disconnected, i.e. when its BYE got a final response, was refused a
     // challenge, or timed out (pjsua_call.c, pjsua_call_on_state_changed); the
     // DISCONNECTED the brain hears comes earlier, at the hangup. Until the account is
@@ -351,12 +358,19 @@ void Gateway::waitForHangups() {
     // answers the trunk's; after it, pjsua answers from the call's dialog,
     // which has no credentials, so a trunk that challenges our BYE would be refused and its
     // leg left up. So wait for them, a little. A far end that never answers costs the wait.
+    // Counted with pjsua_enum_calls, which takes pjsua's lock; pjsua_call_get_count reads
+    // the counter without it, while the SIP worker writes it.
+    auto count = [] {
+        pjsua_call_id ids[PJSUA_MAX_CALLS];
+        unsigned n = PJSUA_MAX_CALLS;
+        return pjsua_enum_calls(ids, &n) == PJ_SUCCESS ? n : 0;
+    };
     const int capMs = hooks_.byeWaitMs ? hooks_.byeWaitMs : kShutdownByeWaitMs;
     const auto start = std::chrono::steady_clock::now();
-    const unsigned first = pjsua_call_get_count();
+    const unsigned first = count();
     if (!first) return;
     unsigned left = first;
-    while ((left = pjsua_call_get_count()) &&
+    while ((left = count()) &&
            std::chrono::steady_clock::now() - start < std::chrono::milliseconds(capMs))
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -405,7 +419,13 @@ void Gateway::testHookDisconnect() {
 }
 
 void Gateway::testHookControlAct(const char* type) {
-    if (!hooks_.controlActDelayMs || !tlBrainControl) return;
+    if (!tlBrainControl) return;
+    if (hooks_.failControl) {
+        hooks_.failControl = 0;  // once
+        fprintf(stderr, "[gw] TEST HOOK: failing %s\n", type);
+        throw pj::Error(PJ_EUNKNOWN, type, "test hook", __FILE__, __LINE__);
+    }
+    if (!hooks_.controlActDelayMs) return;
     fprintf(stderr, "[gw] TEST HOOK: holding %s for %d ms between its check and the act\n",
             type, hooks_.controlActDelayMs);
     std::this_thread::sleep_for(std::chrono::milliseconds(hooks_.controlActDelayMs));
@@ -642,10 +662,14 @@ void Gateway::runControls() {
                     pj_thread_get_name(pj_thread_this()), pj_thread_get_name(sip));
         // Holds the call through the DISCONNECTED callback that pjsua runs synchronously
         // inside a hangup; releasing it afterwards may retire it (deleted by the reaper).
-        const bool acted = c.type == "call.answer" ? c.call->answerCall() : c.call->hangupCall();
-        if (!acted)
+        const TeaportCall::Act act =
+            c.type == "call.answer" ? c.call->answerCall() : c.call->hangupCall();
+        if (act == TeaportCall::Act::Ended)
             uds_.sendError("no_such_call", c.type + " for call " + c.call->callId() +
                                                ", which has ended: ignored");
+        else if (act == TeaportCall::Act::Failed)
+            uds_.sendError("call_failed", c.type + " for call " + c.call->callId() +
+                                              " failed; the gateway's log says why");
     }
 }
 
@@ -907,10 +931,13 @@ int Gateway::run() {
         fprintf(stderr, "[gw] PJSUA2 error: %s\n", e.info().c_str());
         // The UDS thread may already be up (a throw from account creation lands here
         // after uds_.start()). Stop it, and the bridge writer that feeds it, before
-        // pjsua goes away under the thread it registered with pjlib.
+        // pjsua goes away under the thread it registered with pjlib; and delete the account
+        // while pjsua is up. In the order of the normal teardown.
+        closeControls();
+        regFailover_.stop();
+        account_.reset();
         bridge_.stop();
         uds_.stop();
-        closeControls();       // as the normal teardown
         deleteRetiredCalls();  // none can exist yet on this path; as the normal teardown
         try {
             ep_.libDestroy();

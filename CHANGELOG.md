@@ -23,9 +23,12 @@
 - Responses go to the address a request came from, whatever its Via `maddr` says, in every
   `sip_source_filter` mode and not only in `enforce`.
 - INVITEs with a bad offer or a body that is not SDP no longer count against the limit of 16
-  new calls a second, and one IP address gets at most 8 of them.
+  new calls a second, and one IP address gets at most 8 of them (fewer if they offer two
+  streams, or no SDP).
 - DTMF digits that come faster than anyone dials (40 at once, then 10 a second) are dropped
   and counted.
+- New error `call_failed` tells the agent that its `call.answer` or `call.hangup` was tried and
+  failed; before, only the log said so.
 - The brain socket is open to the gateway's own user only (mode 0600), whatever the umask. An
   agent that reached it through the group must now run as that user.
 

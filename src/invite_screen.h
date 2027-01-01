@@ -61,11 +61,11 @@
 //   * the lines of every new INVITE, re-INVITE and offer are counted, and at most
 //     kMaxSetups are let through per kWindowMs (503 beyond; 491 inside a call, which asks
 //     the far end to try again in a moment);
-//   * new INVITEs from one IP address get at most kMaxSetupsPerSource of them, so that one
-//     host whose INVITEs come to nothing (pjsua refuses them, or they are canceled at once)
-//     cannot keep everyone else's out. UDP addresses can be forged: many hosts, or one that
-//     lies, still can. sip_source_filter = enforce drops those before they get here, unless
-//     the address they forge is the trunk's.
+//   * new INVITEs from one IP address get at most kMaxSetupsPerSource of them, in media
+//     lines too, so that one host whose INVITEs come to nothing (pjsua refuses them, or
+//     they are canceled at once) cannot keep everyone else's out. UDP addresses can be
+//     forged: many hosts, or one that lies, still can. sip_source_filter = enforce drops
+//     those before they get here, unless the address they forge is the trunk's.
 // pjsua's call slots are capped at kCallSlots (UaConfig::maxCalls, set at runtime;
 // pjproject's PJSUA_MAX_CALLS is only the ceiling). A line holds its handles until 500 ms
 // after it closes, and pjsua closes a call's media before it frees the call's slot

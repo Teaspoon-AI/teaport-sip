@@ -127,12 +127,16 @@ public:
     void onCallReplaceRequest(pj::OnCallReplaceRequestParam& prm) override;
 
     // On the SIP worker (or main at teardown), never the brain-socket thread: see
-    // answerCall. answerCall and hangupCall return false, doing nothing, when the call
-    // has ended (or left its pjsua slot), and true when they asked pjsua.
-    bool answerCall();  // 200 OK
+    // answerCall.
+    enum class Act {
+        Done,    // pjsua has done it (or the call was answered already)
+        Ended,   // nothing done: the call has ended, or left its pjsua slot
+        Failed,  // pjsua refused; logged
+    };
+    Act answerCall();  // 200 OK
     void ringCall();    // 180 Ringing (auto_answer=false: the brain answers later)
     // `code` (603) if not answered yet, BYE if up.
-    bool hangupCall(pjsip_status_code code = PJSIP_SC_DECLINE);
+    Act hangupCall(pjsip_status_code code = PJSIP_SC_DECLINE);
     // Hangs the call up if it has reached one of the config's limits (ring_timeout,
     // media_timeout, max_call_time). SIP worker, once a second (Gateway::runLimits).
     void checkLimits();

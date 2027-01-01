@@ -42,6 +42,9 @@
 //       call that acts on the call's slot. A caller's CANCEL or BYE and the next INVITE
 //       must wait for the act, or they can hand that slot to a newer call that the control then acts on
 //       (test/control_slot_reuse.py).
+//   TEAPORT_SIP_TEST_FAIL_CONTROL
+//       The first brain call.answer/call.hangup that reaches pjsua fails as if pjsua had
+//       refused it (test/agent_protocol.py).
 //   TEAPORT_SIP_TEST_REFUSE_LATE
 //       The INVITE screen (invite_screen.h) does not refuse a second caller (486) or an
 //       INVITE during shutdown (503) itself; it hands them to pjsua like any other, and
@@ -76,6 +79,7 @@ struct TestHooks {
     int controlDelayMs     = 0;
     int disconnectDelayMs  = 0;
     int controlActDelayMs  = 0;
+    int failControl        = 0;  // 0 = off; cleared once it has fired
     int refuseLate         = 0;
     int aclTtlMs           = 0;
     int byeWaitMs          = 0;
@@ -90,6 +94,7 @@ struct TestHooks {
         h.controlDelayMs     = read("TEAPORT_SIP_TEST_CONTROL_DELAY_MS");
         h.disconnectDelayMs  = read("TEAPORT_SIP_TEST_DISCONNECT_DELAY_MS");
         h.controlActDelayMs  = read("TEAPORT_SIP_TEST_CONTROL_ACT_DELAY_MS");
+        h.failControl        = read("TEAPORT_SIP_TEST_FAIL_CONTROL");
         h.refuseLate         = read("TEAPORT_SIP_TEST_REFUSE_LATE");
         h.aclTtlMs           = read("TEAPORT_SIP_TEST_ACL_TTL_MS");
         h.byeWaitMs          = read("TEAPORT_SIP_TEST_BYE_WAIT_MS");

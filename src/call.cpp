@@ -319,7 +319,7 @@ void TeaportCall::detachFromSlot() {
     static_cast<pj::Call&>(*this).*callSlotMember() = PJSUA_INVALID_ID;
 }
 
-bool TeaportCall::answerCall() {
+TeaportCall::Act TeaportCall::answerCall() {
     // A call that has ended no longer has a slot of its own: answering getId() could
     // answer whatever call pjsua has put there since. The same for
     // ringCall and hangupCall below. ownsSlot() also catches a call that ended without
@@ -343,19 +343,20 @@ bool TeaportCall::answerCall() {
     // looks for an account). In principle the slot can change hands there between the
     // check and the hangup; the worst that does is a 603 to an INVITE that is being
     // refused anyway.
-    if (disconnected_ || !ownsSlot()) return false;
-    if (answered_) return true;  // by auto_answer, or by an earlier call.answer
-    gw_.testHookControlAct("call.answer");  // a no-op unless the test hook is set
+    if (disconnected_ || !ownsSlot()) return Act::Ended;
+    if (answered_) return Act::Done;  // by auto_answer, or by an earlier call.answer
     pj::CallOpParam prm;
     prm.statusCode = PJSIP_SC_OK;  // 200
     try {
+        gw_.testHookControlAct("call.answer");  // a no-op unless a test hook is set
         answer(prm);
         answered_ = true;
         answeredAt_ = heardAt_ = Clock::now();
     } catch (pj::Error& e) {
         fprintf(stderr, "[call] answer failed: %s\n", e.info().c_str());
+        return Act::Failed;
     }
-    return true;
+    return Act::Done;
 }
 
 void TeaportCall::ringCall() {
@@ -369,17 +370,18 @@ void TeaportCall::ringCall() {
     }
 }
 
-bool TeaportCall::hangupCall(pjsip_status_code code) {
-    if (disconnected_ || !ownsSlot()) return false;  // see answerCall
-    gw_.testHookControlAct("call.hangup");  // a no-op unless the test hook is set
+TeaportCall::Act TeaportCall::hangupCall(pjsip_status_code code) {
+    if (disconnected_ || !ownsSlot()) return Act::Ended;  // see answerCall
     pj::CallOpParam prm;
     prm.statusCode = code;  // if not yet answered; BYE if up
     try {
+        gw_.testHookControlAct("call.hangup");  // a no-op unless a test hook is set
         hangup(prm);
     } catch (pj::Error& e) {
         fprintf(stderr, "[call] hangup failed: %s\n", e.info().c_str());
+        return Act::Failed;
     }
-    return true;
+    return Act::Done;
 }
 
 bool TeaportCall::mediaHeard() {
@@ -492,7 +494,9 @@ void TeaportCall::onCallMediaState(pj::OnCallMediaStateParam& prm) {
             break;
         }
     } catch (pj::Error& e) {
+        // Unknown, so leave the audio as it is rather than mute it.
         fprintf(stderr, "[call] getInfo failed: %s\n", e.info().c_str());
+        return;
     }
     if (tap_ && !sending) tap_->setSending(false);
 
@@ -622,7 +626,12 @@ TeaportAccount::~TeaportAccount() {
     //    so that nothing at all can escape a destructor.
     for (const auto& c : calls_) {
         try {
-            if (c->ownsSlot() && c->isActive()) c->hangupCall();
+            // Not isActive(): it reads the call without pjsua's lock, while the SIP worker
+            // may be freeing it.
+            pjsua_call_info ci;
+            if (c->ownsSlot() && pjsua_call_get_info(c->getId(), &ci) == PJ_SUCCESS &&
+                ci.state != PJSIP_INV_STATE_DISCONNECTED)
+                c->hangupCall();
         } catch (...) {
             fprintf(stderr, "[call] hangup at shutdown failed; deleting the call anyway\n");
         }

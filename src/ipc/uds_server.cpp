@@ -122,33 +122,22 @@ bool UdsServer::start(const std::string& path) {
 }
 
 void UdsServer::stop() {
-    if (!running_.exchange(false)) {
-        // Not running, but still make sure fds are gone.
-        if (listenFd_ >= 0) {
-            ::close(listenFd_);
-            listenFd_ = -1;
-        }
-        return;
-    }
+    if (!running_.exchange(false)) return;  // start() left no fd open if it failed
 
-    // Unblock accept()/recv() by shutting down and closing the fds. The client fd
-    // is taken and closed under the send lock, like the server thread's own retire,
-    // so no sender can be inside sendmsg() on it (or on a recycled number) then.
+    // Wake the server thread from accept() or recv() with a shutdown only. It may be using
+    // either fd, and a closed number can be another thread's new socket at once: it closes
+    // the client's itself, and the listening one is closed once it is gone. The send lock
+    // keeps the client's from being closed, and its number reused, before the shutdown.
     {
         std::lock_guard<std::mutex> lk(sendMtx_);
-        int cfd = clientFd_.exchange(-1);
-        if (cfd >= 0) {
-            ::shutdown(cfd, SHUT_RDWR);
-            ::close(cfd);
-        }
+        const int cfd = clientFd_.load();
+        if (cfd >= 0) ::shutdown(cfd, SHUT_RDWR);
         open_ = false;
     }
-    if (listenFd_ >= 0) {
-        ::shutdown(listenFd_, SHUT_RDWR);
-        ::close(listenFd_);
-        listenFd_ = -1;
-    }
-    if (thread_.joinable()) thread_.join();
+    ::shutdown(listenFd_, SHUT_RDWR);
+    thread_.join();
+    ::close(listenFd_);
+    listenFd_ = -1;
 
     ::unlink(path_.c_str());
 }
@@ -187,13 +176,11 @@ void UdsServer::serverLoop() {
         handleClient(fd);
 
         {
-            // Retire the fd under the send lock, as stop() does, so a sender that
-            // already loaded it cannot hit a recycled fd number after the close. If
-            // stop() got here first it has already taken and closed the fd; closing it
-            // again could close whatever reused the number.
+            // Retire the fd under the send lock, so a sender (or stop()) that already
+            // loaded it cannot hit a recycled fd number after the close.
             std::lock_guard<std::mutex> lk(sendMtx_);
-            int expected = fd;
-            if (clientFd_.compare_exchange_strong(expected, -1)) ::close(fd);
+            clientFd_.store(-1);
+            ::close(fd);
             open_ = false;
         }
         logmsg("brain disconnected");

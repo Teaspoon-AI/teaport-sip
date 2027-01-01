@@ -17,7 +17,7 @@
   digits     DTMF as fast as RTP packets can be sent: 40 digits, then 10 a second, reach the
              brain and the log; the rest are counted; a digit after the flood gets through
 
-    agent_protocol.py [-b BINARY] [-p PORT]      ports PORT..PORT+8, not 5060. About 15 s.
+    agent_protocol.py [-b BINARY] [-p PORT]      ports PORT..PORT+9, not 5060. About 15 s.
 """
 import argparse
 import json
@@ -450,14 +450,30 @@ def digits(gw, check):
     check("digits: one log line for each that arrived", n == len(d) + 1, n)
 
 
+def failed(gw, check):
+    agent = Agent(gw)
+    p = Phone(gw.target)
+    p.dial()
+    agent.incoming(p.call_id)
+    agent.control(type="call.answer", call_id=p.call_id)
+    check("failed: an answer that fails is reported", agent.error("call_failed"))
+    agent.control(type="call.answer", call_id=p.call_id)
+    check("failed: the next one works", p.pick_up() == 200
+          and agent.state(p.call_id, "confirmed") is not None)
+    agent.control(type="call.hangup", call_id=p.call_id)
+    check("failed: the call ends", agent.state(p.call_id, "disconnected") is not None)
+
+
 LEVEL_4 = "log_level = 4\napp_log_level = 4\n"  # whole SIP messages in the log
 CONF = {log_lines: LEVEL_4, hosts: "nameserver = none\n", hosts_dns: "nameserver = 127.0.0.1:9\n"}
-ROUNDS = (controls, parties, playout, streams, stall, log_lines, hosts, hosts_dns, digits)
+ROUNDS = (controls, parties, playout, streams, stall, log_lines, hosts, hosts_dns, digits, failed)
+ENV = {failed: {"TEAPORT_SIP_TEST_FAIL_CONTROL": "1"}}
 
 
 def run_round(args, work, check, i, body):
     name = body.__name__
-    gw = Gateway(args.binary, work, name, args.port + i, {}, conf_extra="aec = false\n" + CONF.get(body, ""))
+    gw = Gateway(args.binary, work, name, args.port + i, ENV.get(body, {}),
+                 conf_extra="aec = false\n" + CONF.get(body, ""))
     try:
         body(gw, check)
         check(f"{name}: the gateway is still up", gw.alive())
