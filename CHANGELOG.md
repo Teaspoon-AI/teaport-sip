@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.7.1 - unreleased
+## 0.7.1
+
+The first public release.
 
 - Call audio is accepted only from the IP address the call's SDP names, and ours is sent only
   there; before, pjmedia took it from any address and followed it. If a far end sends from
@@ -34,7 +36,7 @@
 
 ## 0.7.0
 
-The first public release.
+The first version.
 
 - Answers inbound SIP calls over UDP, one at a time, and bridges them to an agent as 16 kHz
   PCM over a UNIX socket (protocol 1).
